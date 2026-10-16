@@ -492,9 +492,20 @@ app.post('/api/upload/donor-logo', async (req, res) => {
   });
 });
 
+const adminRoutes = require('./routes/admin');
+const familyImportRoutes = require('./routes/familyImportRoutes');
+const auditMiddleware = require('./middleware/auditMiddleware');
+const { protect } = require('./middleware/authMiddleware');
+const { authorizePermission, authorizeSelfOrAdmin, authorizeRoles } = require('./middleware/authorize');
+
 // Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/auth', googleAuthRoutes); // Mounts /api/auth/google
+app.use('/api/admin', adminRoutes);
+app.use('/api/families/import', familyImportRoutes);
+
+// Apply audit logging to all subsequent routes (which handle CRUD for business entities)
+app.use(auditMiddleware);
 
 app.get('/api', (req,res)=>{
   console.log("root")
@@ -774,7 +785,7 @@ app.get("/api/paymentComplete", (req, res) => {
 });
 
 //family routes
-// app.post('/api/families', async (req, res) => {
+// app.post('/api/families', protect, authorizePermission('families:create'), async (req, res) => {
 //   console.log(req.body);
 //   try{
 //     const response = await Family.create(req.body)
@@ -785,7 +796,7 @@ app.get("/api/paymentComplete", (req, res) => {
 //     res.status(400).json({message: err.message})
 //   }
 // })
-app.post('/api/families', async (req, res) => {
+app.post('/api/families', protect, authorizePermission('families:create'), async (req, res) => {
   console.log(req.body);
   try {
     // Normalize documents if present
@@ -804,7 +815,7 @@ app.post('/api/families', async (req, res) => {
     res.status(400).json({ message: err.message })
   }
 })
-app.get('/api/families', async (req, res) => {
+app.get('/api/families', protect, authorizePermission('families:read'), async (req, res) => {
   // console.log(req.query)
   let {page = 1, limit = 10, search= '', registrationStatus, urgencyLevel, registrationCompleted} = req.query;
   limit = limit - 0;
@@ -884,14 +895,14 @@ app.get('/api/families', async (req, res) => {
   }
 })
 
-app.delete('/api/families/:id', async (req, res)=> {
+app.delete('/api/families/:id', protect, authorizePermission('families:delete'), async (req, res) => {
   const id = req.params.id;
   console.log(id)
   await Family.deleteOne({_id: id});
   res.end();
 })
 
-// app.put('/api/families/:id', async (req, res) => {
+// app.put('/api/families/:id', protect, authorizePermission('families:update'), authorizeSelfOrAdmin(Family), async (req, res) => {
 //   const id = req.params.id;
 //   const resp = await Family.findOne({_id: id});
 //   if(req.body.isVerified && resp.familyHead){
@@ -945,7 +956,7 @@ app.delete('/api/families/:id', async (req, res)=> {
 //
 //   res.end();
 // })
-app.put('/api/families/:id', async (req, res) => {
+app.put('/api/families/:id', protect, authorizePermission('families:update'), authorizeSelfOrAdmin(Family), async (req, res) => {
   const id = req.params.id;
   const resp = await Family.findOne({_id: id});
 
@@ -985,7 +996,7 @@ app.put('/api/families/:id', async (req, res) => {
 
   res.end();
 })
-app.get('/api/families/:id', async (req, res)=> {
+app.get('/api/families/:id', protect, authorizePermission('families:read'), async (req, res) => {
   const id = req.params.id;
   // console.log(id)
   const response = await Family.findOne({_id: id});
@@ -993,7 +1004,7 @@ app.get('/api/families/:id', async (req, res)=> {
 })
 
 //support history routes
-app.post('/api/support-history', async (req, res) => {
+app.post('/api/support-history', protect, authorizePermission('support:create'), async (req, res) => {
   try {
     // console.log(req.body)
     const response = await Support.create(req.body)
@@ -1004,7 +1015,7 @@ app.post('/api/support-history', async (req, res) => {
   }
 })
 
-app.get('/api/support-history', async (req, res) =>{
+app.get('/api/support-history', protect, authorizePermission('support:read'), async (req, res) =>{
   console.log(req.query)
   const {page = 1, limit = 50} = req.query;
   const id = req.query.familyId;
@@ -1019,7 +1030,7 @@ app.get('/api/support-history', async (req, res) =>{
 })
 
 //donors page
-app.get('/api/donors', async (req, res)=> {
+app.get('/api/donors', protect, authorizePermission('donors:read'), async (req, res) => {
   // console.log(req.query);
   let {donorType, page = 1, limit = 10, search = ''} = req.query;
   limit = Number(limit);
@@ -1079,7 +1090,7 @@ app.get('/api/donors', async (req, res)=> {
   }
 })
 
-app.post('/api/donors', async (req, res)=>{
+app.post('/api/donors', protect, authorizePermission('donors:create'), async (req, res) =>{
   console.log(req.body)
   try {
     if (req.body.phone) {
@@ -1103,7 +1114,7 @@ app.post('/api/donors', async (req, res)=>{
   }
 })
 
-app.get('/api/donors/:id', async (req, res)=>{
+app.get('/api/donors/:id', protect, authorizePermission('donors:read'), async (req, res) =>{
   const id = req.params.id;
   try {
     const response = await Donor.findById({_id: id})
@@ -1117,7 +1128,7 @@ await Donor.updateMany({ email: null }, { $unset: { email: "" } });
   }
 })
 
-app.put('/api/donors/:id', async (req, res)=>{
+app.put('/api/donors/:id', protect, authorizePermission('donors:update'), async (req, res) =>{
   const id = req.params.id;
   
   console.log(req.body)
@@ -1163,7 +1174,7 @@ if (err.code === 11000) {
   }
 })
 
-app.delete('/api/donors/:id', async (req, res)=>{
+app.delete('/api/donors/:id', protect, authorizePermission('donors:delete'), async (req, res) =>{
   const id = req.params.id;
   try {
     await Donor.deleteOne({_id: id})
@@ -1210,7 +1221,7 @@ app.post('/api/donations/:id/receipt', (req, res) => {
   });
 });
 
-app.post('/api/donations/', async (req, res)=>{
+app.post('/api/donations/', protect, authorizePermission('donations:create'), async (req, res) =>{
   // console.log(req.body)
   // req.body.donationReference = `DON-${(req.body.id).slice(1,8)}`;
   console.log("donation coming from donations page",req.body)
@@ -1265,7 +1276,7 @@ app.post('/api/donations/', async (req, res)=>{
   }
 })
 
-app.get('/api/donations', async (req, res)=> {
+app.get('/api/donations', protect, authorizePermission('donations:read'), async (req, res) => {
   console.log(req.query);
   let {search = '', page = 1, limit = 10, status, donationType} = req.query;
   limit = Number(limit);
@@ -1327,7 +1338,7 @@ app.get('/api/donations', async (req, res)=> {
   }
 })
 
-// app.get('/api/donations/months', async (req, res)=>{
+// app.get('/api/donations/months', protect, authorizePermission('reports:view'), async (req, res) =>{
 //   // console.log(req.body);
 //   const now = new Date();
 //   let monthlyAmounts = [];
@@ -1351,7 +1362,7 @@ app.get('/api/donations', async (req, res)=> {
 //   }
 // })
 
-app.get('/api/donations/months', async (req, res) => {
+app.get('/api/donations/months', protect, authorizePermission('reports:view'), async (req, res) => {
   const { months } = req.query;
   const monthCount = months.length;
 
@@ -1693,7 +1704,7 @@ app.get('/api/transactions/:tx_ref/receipt', async (req, res) => {
   }
 });
 
-app.get('/api/donations/:id', async (req, res)=>{
+app.get('/api/donations/:id', protect, authorizePermission('donations:read'), async (req, res) =>{
   const id = req.params.id;
   try {
     const response = await Donation.findById({_id: id})
@@ -1705,7 +1716,7 @@ app.get('/api/donations/:id', async (req, res)=>{
   }
 })
 
-app.put('/api/donations/:id', async (req, res)=> {
+app.put('/api/donations/:id', protect, authorizePermission('donations:update'), authorizeSelfOrAdmin(Donation), async (req, res) => {
   const id = req.params.id;
   try {
     const oldDonation = await Donation.findById(id);
@@ -1790,7 +1801,7 @@ app.put('/api/donations/:id', async (req, res)=> {
     res.end();
   }
 })
-app.delete('/api/donations/:id', async (req, res)=> {
+app.delete('/api/donations/:id', protect, authorizePermission('donations:delete'), async (req, res) => {
   const id = req.params.id;
 
   try {
@@ -1817,22 +1828,37 @@ app.delete('/api/donations/:id', async (req, res)=> {
   }
 })
 
-//DASHBOARD WOOOOOOOOOOOOOOOOOOOOOOOOO --  approach no model 
+//DASHBOARD WOOOOOOOOOOOOOOOOOOOOOOOOO --  approach no model
 //calling from existing models
-app.get('/api/dashboard/overview', async (req, res)=>{
+// NOTE: all monetary sums are converted to ETB at the DB layer using the same
+// FX_RATES / ETB_EQUIVALENT_SWITCH constants as /api/hero-stats, so the
+// dashboard always works in a single currency.
+app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_limited'), async (req, res) =>{
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const weekStart = new Date(now);
+  weekStart.setDate(weekStart.getDate() - 6);
+  weekStart.setHours(0, 0, 0, 0);
 
   try {
     const [
       familyStats,
-      donorCountResult,
+      donorStats,
       donationStats,
       eventStats,
       monthlyResult,
+      prevMonthlyResult,
+      prevMonthFamilies,
+      familiesThisMonth,
+      newDonorsThisMonth,
+      returningDonorsResult,
+      inKindResult,
+      weekResult,
     ] = await Promise.all([
 
+      // Family registration-status + urgency + classification breakdown
       Family.aggregate([
         { $group: {
             _id: null,
@@ -1842,6 +1868,7 @@ app.get('/api/dashboard/overview', async (req, res)=>{
             incomplete: { $sum: { $cond: [{ $eq: ["$registrationStatus", "incomplete"] }, 1, 0] } },
             rejected: { $sum: { $cond: [{ $eq: ["$registrationStatus", "rejected"] }, 1, 0] } },
             urgent: { $sum: { $cond: [{ $or: [{ $eq: ["$urgencyLevel", "high"] }, { $eq: ["$urgencyLevel", "critical"] }] }, 1, 0] } },
+            critical: { $sum: { $cond: [{ $eq: ["$urgencyLevel", "critical"] }, 1, 0] } },
             orphan: { $sum: { $cond: [{ $in: ["orphan", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
             disabled_disease: { $sum: { $cond: [{ $in: ["disabled_disease", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
             old_age: { $sum: { $cond: [{ $in: ["old_age", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
@@ -1850,18 +1877,22 @@ app.get('/api/dashboard/overview', async (req, res)=>{
         }
       ]),
 
+      // Donor totals (all-time)
       Donor.aggregate([
         { $group: { _id: null, total: { $sum: 1 } } }
       ]),
 
+      // All-time donations, ETB-converted, plus counts
       Donation.aggregate([
         { $group: {
             _id: null,
             totalCount: { $sum: 1 },
-            totalAmount: { $sum: "$amount" },
+            receivedCount: { $sum: { $cond: [{ $eq: ["$status", "received"] }, 1, 0] } },
+            totalAmount: { $sum: ETB_EQUIVALENT_SWITCH },
         }}
       ]),
 
+      // Event totals
       Event.aggregate([
         { $group: {
             _id: null,
@@ -1870,21 +1901,74 @@ app.get('/api/dashboard/overview', async (req, res)=>{
         }}
       ]),
 
+      // This month: donation totals (ETB) + distinct donor ids active this month
       Donation.aggregate([
         { $match: { receivedAt: { $gte: monthStart, $lt: monthEnd } } },
         { $group: {
             _id: null,
-            monthlyAmount: { $sum: "$amount" },
+            monthlyAmount: { $sum: ETB_EQUIVALENT_SWITCH },
+            monthlyCount: { $sum: 1 },
             activeDonorIds: { $addToSet: "$donorId" },
         }}
+      ]),
+
+      // Previous month donations (ETB) — for % change + donor delta
+      Donation.aggregate([
+        { $match: { receivedAt: { $gte: prevMonthStart, $lt: monthStart } } },
+        { $group: {
+            _id: null,
+            prevAmount: { $sum: ETB_EQUIVALENT_SWITCH },
+            prevActiveDonorIds: { $addToSet: "$donorId" },
+        }}
+      ]),
+
+      // Families registered last month (for % change)
+      Family.countDocuments({ createdAt: { $gte: prevMonthStart, $lt: monthStart } }),
+
+      // Families registered this month (for "+N new" badges)
+      Family.countDocuments({ createdAt: { $gte: monthStart, $lt: monthEnd } }),
+
+      // New donors registered this month
+      Donor.countDocuments({ registeredAt: { $gte: monthStart, $lt: monthEnd } }),
+
+      // Returning donors (donated 2+ times) → retention
+      Donor.countDocuments({ donationCount: { $gte: 2 } }),
+
+      // In-kind totals (ETB-valued)
+      Donation.aggregate([
+        { $match: { donationType: "in_kind" } },
+        { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: { $ifNull: [ETB_EQUIVALENT_SWITCH, 0] } } } }
+      ]),
+
+      // Last 7 days (rolling week) donations (ETB)
+      Donation.aggregate([
+        { $match: { receivedAt: { $gte: weekStart } } },
+        { $group: { _id: null, weeklyAmount: { $sum: ETB_EQUIVALENT_SWITCH } } }
       ]),
     ]);
 
     const f = familyStats[0] || {};
-    const d = donorCountResult[0] || {};
+    const d = donorStats[0] || {};
     const dn = donationStats[0] || {};
     const e = eventStats[0] || {};
-    const m = monthlyResult[0] || { monthlyAmount: 0, activeDonorIds: [] };
+    const m = monthlyResult[0] || { monthlyAmount: 0, monthlyCount: 0, activeDonorIds: [] };
+    const pm = prevMonthlyResult[0] || { prevAmount: 0, prevActiveDonorIds: [] };
+    const inKind = inKindResult[0] || { count: 0, amount: 0 };
+
+    const totalDonors = d.total || 0;
+    const receivedCount = dn.receivedCount || dn.totalCount || 0;
+    const totalEtb = Math.round(dn.totalAmount || 0);
+    const avgDonation = receivedCount ? Math.round((totalEtb / receivedCount) * 100) / 100 : 0;
+    const monthlyEtb = Math.round(m.monthlyAmount || 0);
+    const prevMonthEtb = Math.round(pm.prevAmount || 0);
+    const activeDonors = (m.activeDonorIds || []).length;
+    const prevActiveDonors = (pm.prevActiveDonorIds || []).length;
+    const returningDonors = returningDonorsResult || 0;
+
+    const calcChange = (cur, prev) => {
+      if (!prev) return cur > 0 ? 100 : 0;
+      return Math.round(((cur - prev) / prev) * 100);
+    };
 
     res.send({
       families: {
@@ -1894,6 +1978,8 @@ app.get('/api/dashboard/overview', async (req, res)=>{
         incomplete: f.incomplete || 0,
         rejected: f.rejected || 0,
         urgent: f.urgent || 0,
+        critical: f.critical || 0,
+        newThisMonth: familiesThisMonth || 0,
         classifications: {
           orphan: f.orphan || 0,
           disabled_disease: f.disabled_disease || 0,
@@ -1902,18 +1988,32 @@ app.get('/api/dashboard/overview', async (req, res)=>{
         },
       },
       donors: {
-        total: d.total || 0,
-        active: (m.activeDonorIds || []).length,
+        total: totalDonors,
+        active: activeDonors,
+        newThisMonth: newDonorsThisMonth || 0,
+        retention: totalDonors ? Math.round((returningDonors / totalDonors) * 1000) / 10 : 0,
       },
       donations: {
         totalCount: dn.totalCount || 0,
         recurringCount: 0,
-        totalAmount: dn.totalAmount || 0,
-        monthlyAmount: m.monthlyAmount || 0,
+        totalAmount: totalEtb,
+        receivedCount,
+        monthlyAmount: monthlyEtb,
+        monthlyCount: m.monthlyCount || 0,
+        weeklyAmount: Math.round(weekResult[0]?.weeklyAmount || 0),
+        avgDonation,
+        inKindCount: inKind.count || 0,
+        inKindAmount: Math.round(inKind.amount || 0),
       },
       events: {
         total: e.total || 0,
         active: e.active || 0,
+      },
+      kpis: {
+        raisedChange: calcChange(monthlyEtb, prevMonthEtb),
+        donorsChange: calcChange(activeDonors, prevActiveDonors),
+        newFamiliesThisMonth: familiesThisMonth || 0,
+        urgent: f.urgent || 0,
       },
     });
   } catch (err) {
@@ -1922,20 +2022,35 @@ app.get('/api/dashboard/overview', async (req, res)=>{
   }
 })
 
-app.get('/api/dashboard/top-donors', async (req, res)=>{
+app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'), async (req, res) =>{
   const limit = parseInt(req.query.limit) || 5;
   try {
     const donors = await Donor.aggregate([
       { $sort: { totalDonated: -1 } },
       { $limit: limit },
-      { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1 } },
+      { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, donorType: 1 } },
     ]);
 
     const topDonors = donors.map(donor => ({
+      _id: donor._id,
       id: donor._id,
       name: donor.name,
-      totalAmount: donor.totalDonated || 0,
+      totalDonated: donor.totalDonated || 0,
+      tier: donor.totalDonated >= 50000 ? "diamond" :
+            donor.totalDonated >= 25000 ? "gold" :
+            donor.totalDonated >= 10000 ? "silver" :
+            donor.totalDonated >= 1000 ? "bronze" : "member",
+      count: donor.donationCount || 0,
       donationCount: donor.donationCount || 0,
+      lastDonation: donor.lastDonated || null,
+      avatar: (donor.name || "D")
+        .trim()
+        .split(/\s+/)
+        .map(part => part[0])
+        .slice(0, 2)
+        .join("")
+        .toUpperCase(),
+      donorType: donor.donorType || "individual",
     }));
 
     res.send(topDonors);
@@ -1945,13 +2060,15 @@ app.get('/api/dashboard/top-donors', async (req, res)=>{
   }
 })
 
-app.get('/api/dashboard/recent-activities', async (req, res)=> {
-  const {limit} = req.query
+app.get('/api/dashboard/recent-activities', protect, authorizePermission('dashboard:view_limited'), async (req, res) => {
+  let {limit = 9} = req.query;
+  limit = parseInt(limit) || 9;
+  const perCategory = Math.max(1, Math.round(limit / 3));
   let recentActivities = [];
   try {
-    const recentDonors = await Donor.find({}).sort({createdAt: -1}).limit(limit/3);
-    const recentDonations = await Donation.find({}).sort({createdAt: -1}).limit(limit/3);
-    const recentFamilies = await Family.find({}).sort({createdAt: -1}).limit(limit/3);
+    const recentDonors = await Donor.find({}).sort({createdAt: -1}).limit(perCategory);
+    const recentDonations = await Donation.find({}).sort({createdAt: -1}).limit(perCategory);
+    const recentFamilies = await Family.find({}).sort({createdAt: -1}).limit(perCategory);
     // console.log("Top 3 Donors", recentDonors);
     // console.log("Top 3 Donations", recentDonations);
     // console.log("Top 3 Families", recentFamilies);
@@ -1960,6 +2077,7 @@ app.get('/api/dashboard/recent-activities', async (req, res)=> {
       let payload = {
         id: "",
         type: "",
+        category: "donors",
         description: "",
         timestamp: "",
         metadata: {}
@@ -1983,6 +2101,7 @@ app.get('/api/dashboard/recent-activities', async (req, res)=> {
       let payload = {
         id: "",
         type: "",
+        category: "donations",
         description: "",
         timestamp: "",
         metadata: {}
@@ -2005,6 +2124,7 @@ app.get('/api/dashboard/recent-activities', async (req, res)=> {
       let payload = {
         id: "",
         type: "",
+        category: "families",
         description: "",
         timestamp: "",
         metadata: {}
@@ -2020,7 +2140,8 @@ app.get('/api/dashboard/recent-activities', async (req, res)=> {
       }
       recentActivities.push(payload)
     })
-    console.log("activities with families", recentActivities)
+    recentActivities.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    recentActivities = recentActivities.slice(0, limit);
     res.send(recentActivities);
   } catch (err) {
     console.log("Couldn't get the recent activities: ", err)
@@ -2028,8 +2149,85 @@ app.get('/api/dashboard/recent-activities', async (req, res)=> {
   }
 })
 
+//Tending chart data for the dashboard
+app.get('/api/dashboard/trends', protect, authorizePermission('reports:view'), async (req, res) => {
+  const range = req.query.range === "month" ? "month" : "week";
+  try {
+    const now = new Date();
+    const days = range === "month" ? 30 : 7;
+    const start = new Date(now);
+    start.setDate(start.getDate() - (days - 1));
+    start.setHours(0, 0, 0, 0);
+
+    const cursor = Donation.find({ receivedAt: { $gte: start } }).cursor();
+    const buckets = new Map();
+    for (let i = 0; i < days; i++) {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      d.setHours(0, 0, 0, 0);
+      buckets.set(d.toISOString().slice(0, 10), { label: d, amount: 0, monetary: 0, inKind: 0 });
+    }
+
+    await cursor.eachAsync(donation => {
+      const day = new Date(donation.receivedAt);
+      day.setHours(0, 0, 0, 0);
+      const key = day.toISOString().slice(0, 10);
+      if (!buckets.has(key)) return;
+      const bucket = buckets.get(key);
+      const amount = ETB_EQUIVALENT_SWITCH(donation);
+      bucket.amount += amount;
+      if (donation.donationType === "in_kind") bucket.inKind += amount;
+      else bucket.monetary += amount;
+    });
+
+    res.send(Array.from(buckets.values()).map(bucket => ({
+      label: bucket.label,
+      amount: Math.round(bucket.amount),
+      monetary: Math.round(bucket.monetary),
+      inKind: Math.round(bucket.inKind),
+      date: bucket.label.toISOString().slice(0, 10),
+    })));
+  } catch (err) {
+    console.error("Trends error:", err);
+    res.status(500).json({ error: "Failed to fetch trends" });
+  }
+})
+
+//Fuck the approved families, we need the urgent ones first
+app.get('/api/dashboard/urgent-families', protect, authorizePermission('dashboard:view_limited'), async (req, res) => {
+  const limit = parseInt(req.query.limit) || 4;
+  try {
+    const families = await Family.find({
+      urgencyLevel: { $in: ["high", "critical"] },
+    })
+      .sort({ urgencyLevel: 1, createdAt: 1 })
+      .limit(limit);
+
+    // urgencyLevel: low < medium < high < critical; sort critical first
+    const rank = { low: 0, medium: 1, high: 2, critical: 3 };
+    families.sort((a, b) => rank[b.urgencyLevel] - rank[a.urgencyLevel]);
+
+    res.send(families.map(family => ({
+      _id: family._id,
+      id: family._id,
+      familyName: family.familyName,
+      familyHead: family.familyHead,
+      familyCode: family.familyCode,
+      urgencyLevel: family.urgencyLevel,
+      members: family.members || [],
+      membersCount: (family.members || []).length,
+      monthlyNeed: family.monthlyNeed || 0,
+      notes: family.notes,
+      location: family.location || family.address || "",
+    })));
+  } catch (err) {
+    console.error("Urgent families error:", err);
+    res.status(500).json({ error: "Failed to fetch urgent families" });
+  }
+})
+
 //events apis
-app.post('/api/events', async (req, res)=> {
+app.post('/api/events', protect, authorizePermission('events:create'), async (req, res) => {
   
   try {
     const response = await Event.create(req.body);
@@ -2043,7 +2241,7 @@ app.post('/api/events', async (req, res)=> {
   }
 })
 
-app.get('/api/events', async (req, res)=> {
+app.get('/api/events', protect, authorizePermission('events:read'), async (req, res) => {
   // console.log(req.query)
   let {page = 1, limit = 10, search = '', status, eventType} = req.query;
   limit = Number(limit);
@@ -2117,7 +2315,7 @@ app.get('/api/events', async (req, res)=> {
 })
 
 //event stats
-app.get('/api/events/:id/stats', async (req,res)=>{
+app.get('/api/events/:id/stats', protect, authorizePermission('reports:view'), async (req, res) =>{
   const {id} = req.params;
   let payload = {
     familiesSupported: 0,
@@ -2173,7 +2371,7 @@ app.get('/api/events/:id/stats', async (req,res)=>{
   }
 })
 
-app.get('/api/events/:id', async (req, res)=>{
+app.get('/api/events/:id', protect, authorizePermission('events:read'), async (req, res) =>{
   const {id} = req.params;
   try {
     const response = await Event.findOne({_id: id}).populate([{path: "supportHistory", populate: [{path: "familyId"},{path: "donorId"}]}, {path: "donations"}]);
@@ -2185,7 +2383,7 @@ app.get('/api/events/:id', async (req, res)=>{
   }
 })
 
-app.put('/api/events/:id', async (req, res)=> {
+app.put('/api/events/:id', protect, authorizePermission('events:update'), authorizeSelfOrAdmin(Event), async (req, res) => {
   const {id} = req.params;
   if(req.body.status){
     req.body.isActive = req.body.status === "ongoing";
@@ -2199,7 +2397,7 @@ app.put('/api/events/:id', async (req, res)=> {
   }
 })
 
-app.delete('/api/events/:id', async (req, res)=> {
+app.delete('/api/events/:id', protect, authorizePermission('events:delete'), async (req, res) => {
   const {id} = req.params;
   try {
     await Event.deleteOne({_id: id})
@@ -2210,7 +2408,7 @@ app.delete('/api/events/:id', async (req, res)=> {
   }
 })
 
-app.post('/api/support-history/bulk', async (req,res)=> {
+app.post('/api/support-history/bulk', protect, authorizePermission('support:create'), async (req, res) => {
   console.log("BODY:", req.body);
 // console.log("BODY.supportData:", req.body.supportData);
 // console.log("BODY.data:", req.body.data);
@@ -2250,7 +2448,7 @@ app.post('/api/support-history/bulk', async (req,res)=> {
   }
 })
 
-// app.get('/api/dashboard/analytics', async (req, res)=>{
+// app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view'), async (req, res) =>{
 //   let {range} = req.query;
 
 //   const fetchTrendData = async (n) => {
@@ -2449,7 +2647,7 @@ app.post('/api/support-history/bulk', async (req,res)=> {
 //   }
 // })
 
-app.get('/api/dashboard/analytics', async (req, res) => {
+app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view'), async (req, res) => {
   const { range } = req.query;
   const monthCount = range === "month" ? 1 : range === "3m" ? 3 : range === "6m" ? 6 : 12;
 
