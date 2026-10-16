@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const path = require("path");
 const Family = require("../models/Family");
 
 const PHONE_REGEX = /^(?:\+251|0)(?:9|7)\d{8}$/;
@@ -252,10 +253,125 @@ async function commitBatch(req, res) {
   }
 }
 
+/**
+ * Controller: Start a batch extraction job from uploaded photos.
+ */
+async function startExtractionBatch(req, res) {
+  try {
+    const files = req.files || [];
+    if (!Array.isArray(files) || files.length === 0) {
+      return res.status(400).json({ error: "No photo files uploaded for extraction" });
+    }
+
+    const ExtractionJob = require("../models/ExtractionJob");
+    const { processExtractionJob } = require("../services/extractionService");
+
+    const jobId = "JOB-" + crypto.randomBytes(4).toString("hex").toUpperCase();
+    const items = files.map((file) => ({
+      originalFileName: file.originalname,
+      filePath: file.path,
+      fileUrl: `/uploads/forms/${path.basename(file.path)}`,
+      status: "pending",
+      confidence: 1.0,
+      flags: [],
+      error: "",
+    }));
+
+    const newJob = await ExtractionJob.create({
+      jobId,
+      status: "queued",
+      totalCount: items.length,
+      processedCount: 0,
+      cleanCount: 0,
+      flaggedCount: 0,
+      errorCount: 0,
+      items,
+      createdBy: req.user?._id || null,
+    });
+
+    // Run extraction asynchronously in background
+    setImmediate(() => {
+      processExtractionJob(jobId).catch((err) => {
+        console.error(`Extraction background worker failed for ${jobId}:`, err);
+      });
+    });
+
+    return res.status(202).json({
+      success: true,
+      jobId,
+      totalCount: items.length,
+      status: "queued",
+    });
+  } catch (err) {
+    console.error("Start extraction batch error:", err);
+    return res.status(500).json({ error: "Failed to start extraction job", details: err.message });
+  }
+}
+
+/**
+ * Controller: Get live status and progress of an extraction job.
+ */
+async function getExtractionStatus(req, res) {
+  try {
+    const { jobId } = req.params;
+    const ExtractionJob = require("../models/ExtractionJob");
+    const job = await ExtractionJob.findOne({ jobId });
+
+    if (!job) {
+      return res.status(404).json({ error: "Extraction job not found" });
+    }
+
+    return res.status(200).json({
+      jobId: job.jobId,
+      status: job.status,
+      totalCount: job.totalCount,
+      processedCount: job.processedCount,
+      cleanCount: job.cleanCount,
+      flaggedCount: job.flaggedCount,
+      errorCount: job.errorCount,
+      completedAt: job.completedAt,
+      items: job.items,
+    });
+  } catch (err) {
+    console.error("Get extraction status error:", err);
+    return res.status(500).json({ error: "Failed to get extraction status", details: err.message });
+  }
+}
+
+/**
+ * Controller: Download the generated .xlsx workbook for a completed extraction job.
+ */
+async function downloadExtractionExcel(req, res) {
+  try {
+    const { jobId } = req.params;
+    const ExtractionJob = require("../models/ExtractionJob");
+    const { buildExcelWorkbookFromJob } = require("../services/extractionService");
+    const XLSX = require("xlsx");
+
+    const job = await ExtractionJob.findOne({ jobId });
+    if (!job) {
+      return res.status(404).json({ error: "Extraction job not found" });
+    }
+
+    const wb = buildExcelWorkbookFromJob(job);
+    const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+
+    res.setHeader("Content-Disposition", `attachment; filename="amana-family-import-${jobId}.xlsx"`);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    return res.send(buffer);
+  } catch (err) {
+    console.error("Download extraction Excel error:", err);
+    return res.status(500).json({ error: "Failed to generate Excel download", details: err.message });
+  }
+}
+
 module.exports = {
   PHONE_REGEX,
   normalizePhone,
   validateFamilyImportRow,
   sanitizeFamilyPayload,
   commitBatch,
+  startExtractionBatch,
+  getExtractionStatus,
+  downloadExtractionExcel,
 };
