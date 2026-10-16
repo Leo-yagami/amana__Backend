@@ -7,6 +7,20 @@ const MemberSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true, trim: true },
 
+    // ===== NEW STRUCTURED FIELDS (replaces dropped form fields) =====
+    age: { type: Number, default: null }, // exact age in years from paper form
+    isFamilyHead: { type: Boolean, default: false },
+    relationshipToHead: {
+      type: String,
+      enum: ["self", "spouse", "child", "parent", "sibling", "other"],
+      default: "other",
+    },
+    education: { type: String, default: "" },
+    healthStatus: { type: String, default: "healthy" },
+    occupation: { type: String, default: "" },
+    monthlyIncome: { type: Number, default: 0 },
+    notes: { type: String, default: "" },
+
     // age as category choice from frontend
     ageGroup: { type: String, enum: ["child", "teen", "adult"], required: true },
 
@@ -50,19 +64,38 @@ const FamilySchema = new mongoose.Schema(
       },
     },
 
+    // ===== NEW STRUCTURED FIELDS (replaces dropped form fields) =====
+    secondaryPhone: { type: String, trim: true, default: "" },
+    address: { type: String, default: "" },
+    addressDetails: {
+      subCity: { type: String, default: "" },
+      woreda: { type: String, default: "" },
+      landmark: { type: String, default: "" },
+      zone: { type: String, default: "" },
+      block: { type: String, default: "" },
+      houseNumber: { type: String, default: "" },
+      localMosque: { type: String, default: "" },
+    },
+    housingStatus: {
+      type: String,
+      enum: ["rent", "own", "sublet", "other", ""],
+      default: "",
+    },
+    monthlyRentAmount: { type: Number, default: 0 },
+    description: { type: String, default: "" },
+
     urgencyLevel: {
       type: String,
       enum: ["low", "medium", "high", "critical"],
       default: "medium",
     },
 
-    // Family group used for donation earmarking / filtering.
-    // Mirrors the donation familyClassification enum.
-    familyClassification: {
-      type: String,
-      enum: ["orphan", "disabled_disease", "old_age", "single_mother", ""],
-      default: "",
-    },
+    // ===== OLD DUPLICATE FIELD (commented out for restoration) =====
+    // familyClassification: {
+    //   type: String,
+    //   enum: ["orphan", "disabled_disease", "old_age", "single_mother", ""],
+    //   default: "",
+    // },
 
     // family-level verification (you already use this concept)
     isVerified: { type: Boolean, default: false },
@@ -122,6 +155,11 @@ const FamilySchema = new mongoose.Schema(
       type: [DocumentSchema],
       default: [],
     },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
   },
   { timestamps: true }
 );
@@ -132,6 +170,27 @@ function makeFamilyCode() {
 }
 
 FamilySchema.pre("validate", async function () {
+  // 1. Sync isVerified with registrationStatus
+  if (this.registrationStatus === "verified") {
+    this.isVerified = true;
+    if (!this.verifiedAt) {
+      this.verifiedAt = new Date();
+    }
+  } else if (this.registrationStatus === "pending" || this.registrationStatus === "incomplete" || this.registrationStatus === "rejected") {
+    this.isVerified = false;
+  }
+
+  // 2. Automatically sync familyClassification from members[].memberClassification
+  if (Array.isArray(this.members) && this.members.length > 0) {
+    const memberClasses = this.members
+      .map((m) => m.memberClassification)
+      .filter((c) => ["orphan", "disabled_disease", "old_age", "single_mother"].includes(c));
+
+    const existingClasses = Array.isArray(this.familyClassification) ? this.familyClassification : [];
+    const combined = Array.from(new Set([...existingClasses, ...memberClasses]));
+    this.familyClassification = combined;
+  }
+
   // Only generate on create / when missing
   if (this.familyCode) return;
 
@@ -189,6 +248,16 @@ FamilySchema.statics.countByClassification = function () {
   ]);
 };
 
+// Global member-level classification counts across verified families
+FamilySchema.statics.countMemberClassifications = function () {
+  return this.aggregate([
+    { $match: { registrationStatus: "verified" } },
+    { $unwind: "$members" },
+    { $match: { "members.memberClassification": { $in: ["orphan", "disabled_disease", "old_age", "single_mother"] } } },
+    { $group: { _id: "$members.memberClassification", count: { $sum: 1 } } },
+  ]);
+};
+
 FamilySchema.statics.countOrphan = function () {
   return this.countDocuments({ registrationStatus: "verified", familyClassification: "orphan" });
 };
@@ -207,17 +276,29 @@ FamilySchema.statics.countSingleMother = function () {
 
 // One-call helper to get everything at once
 FamilySchema.statics.getFamiliesPageStats = async function () {
-  const [total, verified, pending, incomplete, urgent, classifications] = await Promise.all([
+  const [total, verified, pending, incomplete, urgent, classifications, memberClassifications] = await Promise.all([
     this.countTotal(),
     this.countVerified(),
     this.countPending(),
     this.countIncomplete(),
     this.countUrgent(),
     this.countByClassification(),
+    this.countMemberClassifications(),
   ]);
 
   const classMap = {};
-  classifications.forEach(c => { classMap[c._id] = c.count; });
+  if (Array.isArray(classifications)) {
+    classifications.forEach(c => { classMap[c._id] = c.count; });
+  }
+
+  const memberClassMap = {};
+  let totalVerifiedMembers = 0;
+  if (Array.isArray(memberClassifications)) {
+    memberClassifications.forEach(c => {
+      memberClassMap[c._id] = c.count;
+      totalVerifiedMembers += c.count;
+    });
+  }
 
   return {
     total, verified, pending, incomplete, urgent,
@@ -226,6 +307,13 @@ FamilySchema.statics.getFamiliesPageStats = async function () {
       disabled_disease: classMap["disabled_disease"] || 0,
       old_age: classMap["old_age"] || 0,
       single_mother: classMap["single_mother"] || 0,
+    },
+    memberClassifications: {
+      orphan: memberClassMap["orphan"] || 0,
+      disabled_disease: memberClassMap["disabled_disease"] || 0,
+      old_age: memberClassMap["old_age"] || 0,
+      single_mother: memberClassMap["single_mother"] || 0,
+      totalMembers: totalVerifiedMembers,
     },
   };
 };
