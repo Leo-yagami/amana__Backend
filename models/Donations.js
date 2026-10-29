@@ -46,11 +46,9 @@ const donationSchema = new mongoose.Schema(
 
     donationReference: {
       type: String,
-      // required: true,
       trim: true,
-      default: "",
       unique: true,
-      sparse: true, // allows empty/duplicate "" values but enforces uniqueness when provided
+      sparse: true,
     },
 
     // Where the donation originated: "chapa" (online payment) or "manual" (staff entry).
@@ -127,6 +125,24 @@ const donationSchema = new mongoose.Schema(
     notificationSent: {
       type: Boolean,
       default: false,
+    },
+    isDeleted: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    userSoftDeleted: {
+      type: Boolean,
+      default: false,
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
   },
   { timestamps: true }
