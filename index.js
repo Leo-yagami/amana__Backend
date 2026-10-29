@@ -248,7 +248,7 @@
 // })
 
 ////////////////////////////////////////////////////////////////////////////////
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 const express = require('express');
 const mongoose = require('mongoose');
 const cookieParser = require('cookie-parser');
@@ -283,8 +283,135 @@ app.set("trust proxy", 1);
 mongoose.connect(process.env.MONGO_URI, {
   serverSelectionTimeoutMS: 30000,
 })
-.then(() => console.log("MongoDB Connected"))
+.then(() => {
+  console.log("MongoDB Connected");
+  syncEventStatuses(new Date(), true).catch(err => console.error("Event auto-sync failed:", err));
+  syncAllDonors().catch(err => console.error("Donor auto-sync failed:", err));
+})
 .catch(err => console.error("MongoDB Connection Error:", err));
+
+
+/**
+ * Synchronizes a donor's embedded donations array, totalDonated, donationCount,
+ * and lastDonated with the authoritative records in the Donation collection.
+ * Cleans out any stale, phantom, or deleted donations permanently.
+ */
+async function syncDonorDonations(donorId) {
+  if (!donorId) return null;
+  try {
+    const liveDonations = await Donation.find({ donorId }).sort({ receivedAt: -1, createdAt: -1 });
+    const totalDonated = liveDonations.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+    const donationCount = liveDonations.length;
+    const lastDonated = liveDonations.length > 0 ? (liveDonations[0].receivedAt || liveDonations[0].createdAt) : null;
+
+    const updatedDonor = await Donor.findByIdAndUpdate(
+      donorId,
+      {
+        donations: liveDonations,
+        totalDonated,
+        donationCount,
+        lastDonated,
+      },
+      { new: true }
+    );
+    return updatedDonor;
+  } catch (syncErr) {
+    console.error("Failed to sync donor donations for donor:", donorId, syncErr);
+    return null;
+  }
+}
+
+async function syncAllDonors() {
+  try {
+    const donors = await Donor.find({}).select('_id name');
+    let synced = 0;
+    for (const d of donors) {
+      await syncDonorDonations(d._id);
+      synced++;
+    }
+    console.log('[DonorSync] Synced ' + synced + ' donors with Donation collection.');
+  } catch (err) {
+    console.error('[DonorSync] Failed bulk donor sync:', err);
+  }
+}
+
+let lastEventSyncTime = 0;
+async function syncEventStatuses(referenceDate = new Date(), force = false) {
+  const now = referenceDate;
+  const nowTime = now.getTime();
+  if (!force && nowTime - lastEventSyncTime < 60000) {
+    return;
+  }
+  lastEventSyncTime = nowTime;
+
+  try {
+    const events = await Event.find({ status: { $ne: 'cancelled' } });
+    const bulkOps = [];
+
+    for (const evt of events) {
+      const startRaw = evt.startDate || evt.eventDate;
+      if (!startRaw) {
+        const shouldBeActive = evt.status === 'ongoing';
+        if (evt.isActive !== shouldBeActive) {
+          bulkOps.push({
+            updateOne: {
+              filter: { _id: evt._id },
+              update: { $set: { isActive: shouldBeActive } }
+            }
+          });
+        }
+        continue;
+      }
+      const start = new Date(startRaw);
+      if (isNaN(start.getTime())) continue;
+
+      let end;
+      if (evt.endDate) {
+        const parsed = new Date(evt.endDate);
+        end = !isNaN(parsed.getTime()) ? parsed : new Date(start);
+      } else {
+        end = new Date(start);
+      }
+      end.setHours(23, 59, 59, 999);
+
+      let newStatus = evt.status;
+      let newIsActive = evt.isActive;
+
+      if (nowTime > end.getTime()) {
+        newStatus = 'completed';
+        newIsActive = false;
+      } else if (nowTime >= start.getTime()) {
+        newStatus = 'ongoing';
+        newIsActive = true;
+      } else {
+        newStatus = 'upcoming';
+        newIsActive = false;
+      }
+
+      if (newStatus !== evt.status || newIsActive !== evt.isActive) {
+        bulkOps.push({
+          updateOne: {
+            filter: { _id: evt._id },
+            update: {
+              $set: {
+                status: newStatus,
+                isActive: newIsActive,
+                ...(newStatus === 'completed' && !evt.completedAt ? { completedAt: end } : {})
+              }
+            }
+          }
+        });
+      }
+    }
+
+    if (bulkOps.length > 0) {
+      await Event.bulkWrite(bulkOps);
+      console.log(`[Event Sync] Automatically updated ${bulkOps.length} event statuses based on dates.`);
+    }
+  } catch (err) {
+    console.error('[Event Sync Error]:', err);
+  }
+}
 
 //initially connect to db too
 // connectToDatabase()
@@ -495,7 +622,7 @@ app.post('/api/upload/donor-logo', async (req, res) => {
 const adminRoutes = require('./routes/admin');
 const familyImportRoutes = require('./routes/familyImportRoutes');
 const auditMiddleware = require('./middleware/auditMiddleware');
-const { protect } = require('./middleware/authMiddleware');
+const { protect, optionalProtect } = require('./middleware/authMiddleware');
 const { authorizePermission, authorizeSelfOrAdmin, authorizeRoles } = require('./middleware/authorize');
 
 // Routes
@@ -734,10 +861,9 @@ app.get("/api/paymentComplete", (req, res) => {
           const donoRef = (chapaRef && String(chapaRef).trim()) || `DON-${donation._id.toString().slice(4,11)}`;
           await Donation.findByIdAndUpdate(donation._id, { donationReference: donoRef });
 
-          await Donor.findByIdAndUpdate(txn.donorId, {
-            $inc: { donationCount: 1, totalDonated: txn.amount },
-            $push: { donations: donation },
-          });
+          if (txn.donorId) {
+            await syncDonorDonations(txn.donorId);
+          }
 
           if (txn.eventId && mongoose.Types.ObjectId.isValid(txn.eventId)) {
             await Event.findByIdAndUpdate(txn.eventId, {
@@ -817,7 +943,7 @@ app.post('/api/families', protect, authorizePermission('families:create'), async
 })
 app.get('/api/families', protect, authorizePermission('families:read'), async (req, res) => {
   // console.log(req.query)
-  let {page = 1, limit = 10, search= '', registrationStatus, urgencyLevel, registrationCompleted} = req.query;
+  let {page = 1, limit = 10, search= '', registrationStatus, urgencyLevel, registrationCompleted, classification, housingStatus, subCity, region, familySizeRange} = req.query;
   limit = limit - 0;
   page = page - 0;
   const skip = (page - 1) * limit;
@@ -847,6 +973,53 @@ app.get('/api/families', protect, authorizePermission('families:read'), async (r
     searchQuery.registrationCompleted = registrationCompleted === 'true'
   }
 
+  //conditionally setting classification
+  if(classification && classification !== "all"){
+    searchQuery.familyClassification = classification;
+  }
+
+  //conditionally setting housing status
+  if(housingStatus && housingStatus !== "all"){
+    searchQuery.housingStatus = housingStatus;
+  }
+
+  //conditionally setting location (subCity / region)
+  const locTerm = (subCity || region || '').trim();
+  if (locTerm) {
+    const locRegex = { $regex: locTerm, $options: 'i' };
+    const locMatch = [
+      { "addressDetails.subCity": locRegex },
+      { "addressDetails.woreda": locRegex },
+      { "addressDetails.landmark": locRegex },
+      { address: locRegex }
+    ];
+    if (searchQuery.$or) {
+      searchQuery.$and = searchQuery.$and || [];
+      searchQuery.$and.push({ $or: searchQuery.$or });
+      searchQuery.$and.push({ $or: locMatch });
+      delete searchQuery.$or;
+    } else {
+      searchQuery.$or = locMatch;
+    }
+  }
+
+  //conditionally setting household size range
+  if (familySizeRange && familySizeRange !== 'all') {
+    const sizeExpr = { $size: { $ifNull: ["$members", []] } };
+    if (familySizeRange === 'small') {
+      searchQuery.$expr = { $lte: [sizeExpr, 3] };
+    } else if (familySizeRange === 'medium') {
+      searchQuery.$expr = {
+        $and: [
+          { $gte: [sizeExpr, 4] },
+          { $lte: [sizeExpr, 6] }
+        ]
+      };
+    } else if (familySizeRange === 'large') {
+      searchQuery.$expr = { $gte: [sizeExpr, 7] };
+    }
+  }
+
   try{
 
     // const response = await Family.find(searchQuery).limit(limit * 1).skip((page - 1) * limit);
@@ -872,7 +1045,7 @@ app.get('/api/families', protect, authorizePermission('families:read'), async (r
           pagination: {
             page: {$literal: page},
             limit: {$literal: limit},
-            total: {$arrayElemAt: ["$metadata.totalRecords", 0]},
+            total: {$ifNull: [{$arrayElemAt: ["$metadata.totalRecords", 0]}, 0]},
             totalPages: {
               $ceil: {
                 $divide: [
@@ -960,22 +1133,45 @@ app.put('/api/families/:id', protect, authorizePermission('families:update'), au
   const id = req.params.id;
   const resp = await Family.findOne({_id: id});
 
-  // If verifying with classification(s)
-  if (req.body.isVerified && req.body.familyClassification && Array.isArray(req.body.familyClassification) && req.body.familyClassification.length > 0 && resp.familyHead) {
-    req.body.registrationStatus = "verified"
-  }
-  else if (req.body.isVerified && resp.familyHead) {
-    // verified but no classification provided — still mark verified
-    req.body.registrationStatus = "verified"
-  }
-  else if (req.body.familyHead || (req.body.isVerified === false && resp.familyHead)) {
-    req.body.registrationStatus = "pending"
-  }
-  else if (req.body.registrationStatus === "rejected") {
-    // explicitly rejected
-  }
-  else {
-    req.body.registrationStatus = "incomplete"
+  // Determine effective family head
+  const effectiveHead = req.body.familyHead !== undefined ? req.body.familyHead : (resp ? resp.familyHead : "");
+  const hasHead = Boolean(
+    effectiveHead &&
+    typeof effectiveHead === "string" &&
+    effectiveHead.trim() &&
+    effectiveHead.trim().toLowerCase() !== "unknown head" &&
+    effectiveHead.trim().toLowerCase() !== "n/a"
+  );
+
+  if (!hasHead) {
+    if (req.body.registrationStatus === "verified" || req.body.isVerified === true) {
+      return res.status(400).json({
+        message: "Cannot verify a family without a family head. Please edit the family and assign a family head first."
+      });
+    }
+    req.body.registrationStatus = "incomplete";
+    req.body.isVerified = false;
+  } else {
+    // Respect explicit verification / pending status transitions
+    if (req.body.registrationStatus === "verified" || req.body.isVerified === true) {
+      req.body.registrationStatus = "verified";
+      req.body.isVerified = true;
+    }
+    else if (req.body.registrationStatus === "pending" || req.body.isVerified === false) {
+      req.body.registrationStatus = "pending";
+      req.body.isVerified = false;
+    }
+    else if (req.body.registrationStatus === "rejected") {
+      req.body.registrationStatus = "rejected";
+      req.body.isVerified = false;
+    }
+    else if (req.body.registrationStatus === "incomplete") {
+      req.body.registrationStatus = "incomplete";
+      req.body.isVerified = false;
+    }
+    else {
+      req.body.registrationStatus = "pending";
+    }
   }
 
   // Normalize documents if present
@@ -1036,7 +1232,7 @@ app.get('/api/donors', protect, authorizePermission('donors:read'), async (req, 
   limit = Number(limit);
   page = Number(page);
   const skip = (page - 1) * limit;
-  let searchQuery = {}
+  let searchQuery = { isDeleted: { $ne: true } };
   if(search){
     searchQuery = {name: {$regex: search, $options: 'i'}}
   }
@@ -1067,7 +1263,7 @@ app.get('/api/donors', protect, authorizePermission('donors:read'), async (req, 
           pagination: {
             page: {$literal: page},
             limit: {$literal: limit},
-            total: {$arrayElemAt: ["$metadata.totalRecords", 0]},
+            total: {$ifNull: [{$arrayElemAt: ["$metadata.totalRecords", 0]}, 0]},
             totalPages: {
               $ceil: {
                 $divide: [
@@ -1114,19 +1310,21 @@ app.post('/api/donors', protect, authorizePermission('donors:create'), async (re
   }
 })
 
-app.get('/api/donors/:id', protect, authorizePermission('donors:read'), async (req, res) =>{
+app.get('/api/donors/:id', protect, authorizePermission('donors:read'), async (req, res) => {
   const id = req.params.id;
   try {
-    const response = await Donor.findById({_id: id})
-    // one-time cleanup script
-await Donor.updateMany({ email: null }, { $unset: { email: "" } });
-    console.log(response)
-    res.json(response)
+    const syncedDonor = await syncDonorDonations(id);
+    if (!syncedDonor) {
+      const fallback = await Donor.findById(id);
+      if (!fallback) return res.status(404).json({ message: 'Donor not found' });
+      return res.json(fallback);
+    }
+    res.json(syncedDonor);
   } catch (err) {
-    console.error(err)
-    res.end()
+    console.error('Error fetching donor:', err);
+    res.status(500).json({ message: 'Failed to fetch donor' });
   }
-})
+});
 
 app.put('/api/donors/:id', protect, authorizePermission('donors:update'), async (req, res) =>{
   const id = req.params.id;
@@ -1213,6 +1411,9 @@ app.post('/api/donations/:id/receipt', (req, res) => {
       if (!donation) {
         return res.status(404).json({ error: 'Donation not found' });
       }
+      if (donation.donorId) {
+        await syncDonorDonations(donation.donorId);
+      }
       res.json({ success: true, receiptUrl: result.url });
     } catch (saveErr) {
       console.error('Receipt upload failed:', saveErr);
@@ -1221,41 +1422,50 @@ app.post('/api/donations/:id/receipt', (req, res) => {
   });
 });
 
-app.post('/api/donations/', protect, authorizePermission('donations:create'), async (req, res) =>{
-  // console.log(req.body)
-  // req.body.donationReference = `DON-${(req.body.id).slice(1,8)}`;
-  console.log("donation coming from donations page",req.body)
+app.post('/api/donations/', protect, authorizePermission('donations:create'), async (req, res) => {
+  console.log("donation coming from donations page", req.body);
   try {
     // Strip empty tx_ref so it stays absent (undefined). The unique+sparse
     // index treats "" as a value and would reject multiple manual donations.
     if (!req.body.tx_ref || !String(req.body.tx_ref).trim()) {
       delete req.body.tx_ref;
     }
-    // const preResponse = await Donor.findOne({_id: req.body.donorId})
-    const response = await Donation.create(req.body);
-    const {_id} = response;
-    // console.log(response)
-    // Preserve a user-provided reference (manual donations); only synthesize a
-    // DON- reference when none was supplied.
-    if (!req.body.donationReference || !String(req.body.donationReference).trim()) {
-      await Donation.findByIdAndUpdate({_id: _id}, {donationReference: `DON-${(_id.toString()).slice(4,11)}`})
+
+    // Clean up empty optional ObjectId fields so Mongoose doesn't fail cast validation
+    if (!req.body.eventId || !String(req.body.eventId).trim()) {
+      delete req.body.eventId;
+    }
+    if (!req.body.familyId || !String(req.body.familyId).trim()) {
+      delete req.body.familyId;
+    }
+    if (!req.body.familyClassification || !String(req.body.familyClassification).trim()) {
+      delete req.body.familyClassification;
     }
 
-    req.body._id = response._id;
-    req.body.id = response._id;
-    req.body.lastDonated = req.body.createdAt;
-    const response2 = await Donor.findOneAndUpdate({_id: req.body.donorId},{
-      $inc: {donationCount: 1, totalDonated: req.body.amount * 1},
-      $push: {donations: req.body},
-    }, {new: true})
+    // Pre-generate an _id and ensure a donationReference is set
+    const donationId = new mongoose.Types.ObjectId();
+    req.body._id = donationId;
+    if (!req.body.donationReference || !String(req.body.donationReference).trim()) {
+      req.body.donationReference = `DON-${donationId.toString().slice(4, 11).toUpperCase()}`;
+    }
+    req.body.source = req.body.source || "manual";
 
-    //update events
-    await Event.findByIdAndUpdate({_id: response.eventId}, {
-      $push: {donations: response._id},
-      $inc: {"_count.donation": 1, collectedAmount: req.body.amount},
-    })
-    // console.log("response", response)
-    // console.log("response for donors update", response2)
+    const response = await Donation.create(req.body);
+
+    const donationAmount = Number(req.body.amount) || 0;
+    const donationObj = response.toObject ? response.toObject() : response;
+
+    if (req.body.donorId) {
+      await syncDonorDonations(req.body.donorId);
+    }
+
+    // update events only if linked
+    if (response.eventId) {
+      await Event.findByIdAndUpdate(response.eventId, {
+        $push: { donations: response._id },
+        $inc: { "_count.donation": 1, collectedAmount: donationAmount },
+      });
+    }
 
     // Create notification for dashboard
     try {
@@ -1269,20 +1479,34 @@ app.post('/api/donations/', protect, authorizePermission('donations:create'), as
       console.error("Failed to create notification:", notifErr);
     }
 
-    res.end()
+    const finalDonation = await Donation.findById(response._id);
+    return res.status(201).json(finalDonation || response);
   } catch (err) {
-    console.error(err)
-    res.end()
+    console.error("Failed to create donation:", err);
+    if (err.name === 'ValidationError') {
+      return res.status(400).json({ error: err.message, message: err.message });
+    }
+    if (err.code === 11000) {
+      const field = Object.keys(err.keyPattern || {})[0] || 'reference';
+      return res.status(409).json({
+        error: `A donation with this ${field} already exists.`,
+        message: `A donation with this ${field} already exists.`,
+      });
+    }
+    return res.status(500).json({
+      error: err.message || "Failed to create donation",
+      message: err.message || "Failed to create donation",
+    });
   }
-})
+});
 
 app.get('/api/donations', protect, authorizePermission('donations:read'), async (req, res) => {
   console.log(req.query);
-  let {search = '', page = 1, limit = 10, status, donationType} = req.query;
+  let {search = '', page = 1, limit = 10, status, donationType, donorId} = req.query;
   limit = Number(limit);
   page = Number(page);
   const skip = (page - 1) * limit;
-  let searchQuery = {};
+  let searchQuery = { isDeleted: { $ne: true } };;
   if(search){
     searchQuery = {donorName: {$regex: search, $options: 'i'}}
   }
@@ -1291,6 +1515,13 @@ app.get('/api/donations', protect, authorizePermission('donations:read'), async 
   }
   if(donationType){
     searchQuery.donationType = donationType
+  }
+  if(donorId){
+    try {
+      searchQuery.donorId = new mongoose.Types.ObjectId(donorId);
+    } catch (e) {
+      searchQuery.donorId = donorId;
+    }
   }
   try {
     // const response = await Donation.find(searchQuery).limit(limit).skip((page - 1) * limit).sort('-receivedAt')
@@ -1315,7 +1546,7 @@ app.get('/api/donations', protect, authorizePermission('donations:read'), async 
           pagination: {
             page: {$literal: page},
             limit: {$literal: limit},
-            total: {$arrayElemAt: ["$metadata.totalRecords", 0]},
+            total: {$ifNull: [{$arrayElemAt: ["$metadata.totalRecords", 0]}, 0]},
             totalPages: {
               $ceil: {
                 $divide: [
@@ -1444,6 +1675,7 @@ app.get('/api/hero-stats', async (req, res) => {
       recentSupport,
       urgentFamilies,
       totalDonors,
+      classificationStats,
     ] = await Promise.all([
       // Verified families — "directly supported"
       Family.countDocuments({ registrationStatus: "verified" }),
@@ -1469,6 +1701,7 @@ app.get('/api/hero-stats', async (req, res) => {
         {
           $match: {
             status: "received",
+            isDeleted: { $ne: true },
             receivedAt: { $gte: monthStart },
             amount: { $gt: 0 },
           },
@@ -1477,14 +1710,14 @@ app.get('/api/hero-stats', async (req, res) => {
       ]),
 
       // Recent donation pulses for the ticker
-      Donation.find({ status: "received", amount: { $gt: 0 } })
+      Donation.find({ status: "received", amount: { $gt: 0 }, isDeleted: { $ne: true } })
         .sort({ receivedAt: -1 })
         .limit(8)
         .select("donorName amount currency receivedAt")
         .lean(),
 
       // Recent support delivered for the ticker
-      Support.find()
+      Support.find({ isDeleted: { $ne: true } })
         .sort({ supportDate: -1 })
         .limit(6)
         .populate("familyId", "familyCode")
@@ -1495,17 +1728,36 @@ app.get('/api/hero-stats', async (req, res) => {
       Family.countDocuments({ urgencyLevel: { $in: ["high", "critical"] } }),
 
       // Total registered donors — ticker pulse
-      Donor.countDocuments({}),
+      Donor.countDocuments({ isDeleted: { $ne: true } }),
+
+      // Family classification breakdown for public landing page
+      Family.aggregate([
+        { $group: {
+            _id: null,
+            orphan: { $sum: { $cond: [{ $in: ["orphan", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
+            disabled_disease: { $sum: { $cond: [{ $in: ["disabled_disease", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
+            old_age: { $sum: { $cond: [{ $in: ["old_age", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
+            single_mother: { $sum: { $cond: [{ $in: ["single_mother", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
+          }
+        }
+      ]),
     ]);
 
     const raised = Math.round(totalRaisedAgg[0]?.totalEtb || 0);
     const raisedThisMonth = Math.round(raisedThisMonthAgg[0]?.totalEtb || 0);
+    const cStats = classificationStats?.[0] || {};
 
     res.json({
       counters: {
         familiesSupported,
         eventsThisYear,
         raisedEtb: raised,
+      },
+      classifications: {
+        orphan: cStats.orphan || 0,
+        disabled_disease: cStats.disabled_disease || 0,
+        old_age: cStats.old_age || 0,
+        single_mother: cStats.single_mother || 0,
       },
       progress: {
         raised,
@@ -1535,6 +1787,22 @@ app.get('/api/hero-stats', async (req, res) => {
   } catch (err) {
     console.error("Hero stats error:", err);
     res.status(500).json({ error: "Failed to load hero stats" });
+  }
+});
+
+// Public events for landing page showcase — no auth required
+app.get('/api/public/events', async (req, res) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 6, 12);
+    const events = await Event.find({ status: { $ne: 'cancelled' } })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .select('title description eventType startDate eventDate location imageUrls targetAmount collectedAmount participantCount status')
+      .lean();
+    res.json({ success: true, data: events });
+  } catch (err) {
+    console.error("Public events error:", err);
+    res.status(500).json({ success: false, data: [] });
   }
 });
 
@@ -1719,6 +1987,9 @@ app.get('/api/donations/:id', protect, authorizePermission('donations:read'), as
 app.put('/api/donations/:id', protect, authorizePermission('donations:update'), authorizeSelfOrAdmin(Donation), async (req, res) => {
   const id = req.params.id;
   try {
+    if (req.body.eventId === '') req.body.eventId = null;
+    if (req.body.familyId === '') req.body.familyId = null;
+    if (req.body.familyClassification === '') req.body.familyClassification = null;
     const oldDonation = await Donation.findById(id);
     const updatedDonation = await Donation.findByIdAndUpdate({_id: id}, req.body, {new: true})
 
@@ -1745,40 +2016,11 @@ app.put('/api/donations/:id', protect, authorizePermission('donations:update'), 
 // Handle donor updates
     const oldDonorId = oldDonation.donorId?.toString();
     const newDonorId = updatedDonation.donorId?.toString();
-    if (oldDonorId !== newDonorId) {
-      // Move donation between donors
-      // Move donation between donors using atomic updates only
-      await Donor.findByIdAndUpdate(oldDonorId, {
-        $pull: { donations: { _id: id } },
-        $inc: { donationCount: -1, totalDonated: -oldDonation.amount }
-      });
-      await Donor.findByIdAndUpdate(newDonorId, {
-        $push: { donations: updatedDonation },
-        $inc: { donationCount: 1, totalDonated: updatedDonation.amount }
-      });
-    } else {
-      // Update donation within same donor
-      const amountDelta = (updatedDonation.amount || 0) - (oldDonation.amount || 0);
-
-      // Use application-level update to handle both new and legacy data
-      // (legacy subdocuments have auto-generated _id different from the donation document _id)
-      const donor = await Donor.findById(oldDonorId);
-      if (donor) {
-        const idx = donor.donations.findIndex(d => d._id.toString() === id || d.id?.toString() === id);
-        const updatedObj = updatedDonation.toObject();
-        if (idx !== -1) {
-          donor.donations = donor.donations.map((d, i) => i === idx ? updatedObj : d);
-        } else {
-          donor.donations = donor.donations.filter(d =>
-            !(d.amount === oldDonation.amount &&
-              d.donationType === oldDonation.donationType &&
-              d.receivedAt?.getTime() === oldDonation.receivedAt?.getTime())
-          );
-          donor.donations.push(updatedObj);
-        }
-        donor.totalDonated = (donor.totalDonated || 0) + amountDelta;
-        await donor.save();
-      }
+    if (oldDonorId) {
+      await syncDonorDonations(oldDonorId);
+    }
+    if (newDonorId && newDonorId !== oldDonorId) {
+      await syncDonorDonations(newDonorId);
     }
 
     // Create notification when pledged donation is received
@@ -1795,38 +2037,42 @@ app.put('/api/donations/:id', protect, authorizePermission('donations:update'), 
       }
     }
 
-    res.end(resp);
+    return res.status(200).json(updatedDonation);
   } catch (err) {
-    console.log(err)
-    res.end();
+    console.error(err);
+    return res.status(500).json({ error: "Failed to update donation" });
   }
 })
 app.delete('/api/donations/:id', protect, authorizePermission('donations:delete'), async (req, res) => {
   const id = req.params.id;
 
   try {
-    const response = await Donation.findOne({_id: id});
-    // console.log(response);
-    const resp = await Donor.findOne({_id: response.donorId})
-    let amount = response.amount;
-    amount=resp.totalDonated - (amount * 1);
-    let donationCount = resp.donationCount - 1;
-    // console.log("IMPORTANT",typeof(amount))
-    // console.log("donation to be removed", response)
-    // console.log("donation in donor to be removed", resp)
-    // console.log("donations to be tested: ",resp.donations,"donation to be removed", response.donorId)
+    const response = await Donation.findById(id);
+    if (!response) {
+      return res.status(404).json({ message: "Donation not found" });
+    }
 
-    const toBeRemoved = resp.donations.filter(donation=>(donation?.id?.toString() || donation?._id?.toString()) !== response._id.toString());
+    await Donation.deleteOne({ _id: id });
 
-    const upRes = await Donor.findByIdAndUpdate({_id: response.donorId}, {donations: toBeRemoved, totalDonated: amount, donationCount: donationCount})
-    // console.log("This is going to be kept alive", toBeRemoved)
-    await Donation.deleteOne({_id: id})
-    res.end();
+    // update linked event if any
+    if (response.eventId) {
+      await Event.findByIdAndUpdate(response.eventId, {
+        $pull: { donations: id },
+        $inc: { collectedAmount: -(Number(response.amount) || 0), "_count.donation": -1 },
+      });
+    }
+
+    // update linked donor by resyncing directly from remaining donations
+    if (response.donorId) {
+      await syncDonorDonations(response.donorId);
+    }
+
+    return res.status(200).json({ message: "Donation deleted successfully", id });
   } catch (err) {
-    console.log(err)
-    res.end();
+    console.error("Error deleting donation:", err);
+    return res.status(500).json({ error: "Failed to delete donation" });
   }
-})
+});
 
 //DASHBOARD WOOOOOOOOOOOOOOOOOOOOOOOOO --  approach no model
 //calling from existing models
@@ -1843,8 +2089,10 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
   weekStart.setHours(0, 0, 0, 0);
 
   try {
+    await syncEventStatuses(now);
     const [
       familyStats,
+      memberStatsResult,
       donorStats,
       donationStats,
       eventStats,
@@ -1858,23 +2106,158 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
       weekResult,
     ] = await Promise.all([
 
-      // Family registration-status + urgency + classification breakdown
+      // Family registration-status + urgency + mutually-exclusive verified classification breakdown
       Family.aggregate([
-        { $group: {
+        {
+          $project: {
+            registrationStatus: 1,
+            urgencyLevel: 1,
+            isVerifiedFamily: { $eq: ["$registrationStatus", "verified"] },
+            classCount: {
+              $size: {
+                $filter: {
+                  input: { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] },
+                  as: "c",
+                  cond: { $in: ["$$c", ["orphan", "disabled_disease", "old_age", "single_mother"]] }
+                }
+              }
+            },
+            classes: {
+              $filter: {
+                input: { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] },
+                as: "c",
+                cond: { $in: ["$$c", ["orphan", "disabled_disease", "old_age", "single_mother"]] }
+              }
+            }
+          }
+        },
+        {
+          $group: {
             _id: null,
             total: { $sum: 1 },
-            verified: { $sum: { $cond: [{ $eq: ["$registrationStatus", "verified"] }, 1, 0] } },
-            pending: { $sum: { $cond: [{ $eq: ["$registrationStatus", "pending"] }, 1, 0] } },
-            incomplete: { $sum: { $cond: [{ $eq: ["$registrationStatus", "incomplete"] }, 1, 0] } },
+            verified: { $sum: { $cond: ["$isVerifiedFamily", 1, 0] } },
+            pending: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ["$registrationStatus", "pending"] },
+                      { $ne: ["$familyHead", null] },
+                      { $ne: ["$familyHead", ""] },
+                      { $ne: ["$familyHead", "Unknown Head"] },
+                      { $ne: ["$familyHead", "N/A"] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            incomplete: {
+              $sum: {
+                $cond: [
+                  {
+                    $or: [
+                      { $eq: ["$registrationStatus", "incomplete"] },
+                      { $eq: ["$familyHead", null] },
+                      { $eq: ["$familyHead", ""] },
+                      { $eq: ["$familyHead", "Unknown Head"] },
+                      { $eq: ["$familyHead", "N/A"] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
             rejected: { $sum: { $cond: [{ $eq: ["$registrationStatus", "rejected"] }, 1, 0] } },
             urgent: { $sum: { $cond: [{ $or: [{ $eq: ["$urgencyLevel", "high"] }, { $eq: ["$urgencyLevel", "critical"] }] }, 1, 0] } },
             critical: { $sum: { $cond: [{ $eq: ["$urgencyLevel", "critical"] }, 1, 0] } },
-            orphan: { $sum: { $cond: [{ $in: ["orphan", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
-            disabled_disease: { $sum: { $cond: [{ $in: ["disabled_disease", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
-            old_age: { $sum: { $cond: [{ $in: ["old_age", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
-            single_mother: { $sum: { $cond: [{ $in: ["single_mother", { $cond: [{ $isArray: "$familyClassification" }, "$familyClassification", []] }] }, 1, 0] } },
+            mixed: {
+              $sum: {
+                $cond: [
+                  { $and: ["$isVerifiedFamily", { $gt: ["$classCount", 1] }] },
+                  1,
+                  0
+                ]
+              }
+            },
+            orphan: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      "$isVerifiedFamily",
+                      { $eq: ["$classCount", 1] },
+                      { $in: ["orphan", "$classes"] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            disabled_disease: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      "$isVerifiedFamily",
+                      { $eq: ["$classCount", 1] },
+                      { $in: ["disabled_disease", "$classes"] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            old_age: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      "$isVerifiedFamily",
+                      { $eq: ["$classCount", 1] },
+                      { $in: ["old_age", "$classes"] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            single_mother: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      "$isVerifiedFamily",
+                      { $eq: ["$classCount", 1] },
+                      { $in: ["single_mother", "$classes"] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
           }
         }
+      ]),
+
+      // Member-level classification counts across verified families
+      Family.aggregate([
+        { $match: { registrationStatus: "verified" } },
+        { $unwind: "$members" },
+        { $group: {
+            _id: null,
+            totalMembers: { $sum: 1 },
+            orphan: { $sum: { $cond: [{ $eq: ["$members.memberClassification", "orphan"] }, 1, 0] } },
+            disabled_disease: { $sum: { $cond: [{ $eq: ["$members.memberClassification", "disabled_disease"] }, 1, 0] } },
+            old_age: { $sum: { $cond: [{ $eq: ["$members.memberClassification", "old_age"] }, 1, 0] } },
+            single_mother: { $sum: { $cond: [{ $eq: ["$members.memberClassification", "single_mother"] }, 1, 0] } },
+        }}
       ]),
 
       // Donor totals (all-time)
@@ -1897,7 +2280,7 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
         { $group: {
             _id: null,
             total: { $sum: 1 },
-            active: { $sum: { $cond: ["$isActive", 1, 0] } },
+            active: { $sum: { $cond: [{ $and: ["$isActive", { $eq: ["$status", "ongoing"] }] }, 1, 0] } },
         }}
       ]),
 
@@ -1940,14 +2323,22 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
         { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: { $ifNull: [ETB_EQUIVALENT_SWITCH, 0] } } } }
       ]),
 
-      // Last 7 days (rolling week) donations (ETB)
+      // Last 7 days (rolling week) donations (ETB) + distinct donor ids active this week
       Donation.aggregate([
         { $match: { receivedAt: { $gte: weekStart } } },
-        { $group: { _id: null, weeklyAmount: { $sum: ETB_EQUIVALENT_SWITCH } } }
+        {
+          $group: {
+            _id: null,
+            weeklyAmount: { $sum: ETB_EQUIVALENT_SWITCH },
+            weeklyCount: { $sum: 1 },
+            activeDonorIds: { $addToSet: "$donorId" },
+          },
+        },
       ]),
     ]);
 
     const f = familyStats[0] || {};
+    const ms = (memberStatsResult && memberStatsResult[0]) || {};
     const d = donorStats[0] || {};
     const dn = donationStats[0] || {};
     const e = eventStats[0] || {};
@@ -1962,6 +2353,7 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
     const monthlyEtb = Math.round(m.monthlyAmount || 0);
     const prevMonthEtb = Math.round(pm.prevAmount || 0);
     const activeDonors = (m.activeDonorIds || []).length;
+    const weeklyActiveDonors = ((weekResult[0] && weekResult[0].activeDonorIds) || []).length;
     const prevActiveDonors = (pm.prevActiveDonorIds || []).length;
     const returningDonors = returningDonorsResult || 0;
 
@@ -1985,11 +2377,22 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
           disabled_disease: f.disabled_disease || 0,
           old_age: f.old_age || 0,
           single_mother: f.single_mother || 0,
+          mixed: f.mixed || 0,
+        },
+        memberClassifications: {
+          orphan: ms.orphan || 0,
+          disabled_disease: ms.disabled_disease || 0,
+          old_age: ms.old_age || 0,
+          single_mother: ms.single_mother || 0,
+          mixed: 0,
+          totalMembers: ms.totalMembers || 0,
         },
       },
       donors: {
         total: totalDonors,
         active: activeDonors,
+        activeThisMonth: activeDonors,
+        activeThisWeek: weeklyActiveDonors,
         newThisMonth: newDonorsThisMonth || 0,
         retention: totalDonors ? Math.round((returningDonors / totalDonors) * 1000) / 10 : 0,
       },
@@ -2001,6 +2404,7 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
         monthlyAmount: monthlyEtb,
         monthlyCount: m.monthlyCount || 0,
         weeklyAmount: Math.round(weekResult[0]?.weeklyAmount || 0),
+        weeklyCount: weekResult[0]?.weeklyCount || 0,
         avgDonation,
         inKindCount: inKind.count || 0,
         inKindAmount: Math.round(inKind.amount || 0),
@@ -2024,12 +2428,60 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
 
 app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'), async (req, res) =>{
   const limit = parseInt(req.query.limit) || 5;
+  const { range } = req.query; // "week" | "month" | "all"
+  const now = new Date();
+  let startDate = null;
+  if (range === "week") {
+    startDate = new Date(now);
+    startDate.setDate(startDate.getDate() - 6);
+    startDate.setHours(0, 0, 0, 0);
+  } else if (range === "month") {
+    startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+  }
+
   try {
-    const donors = await Donor.aggregate([
-      { $sort: { totalDonated: -1 } },
-      { $limit: limit },
-      { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, donorType: 1 } },
-    ]);
+    let donors;
+    if (startDate) {
+      donors = await Donation.aggregate([
+        { $match: { receivedAt: { $gte: startDate } } },
+        {
+          $group: {
+            _id: "$donorId",
+            totalDonated: { $sum: ETB_EQUIVALENT_SWITCH },
+            donationCount: { $sum: 1 },
+            lastDonated: { $max: "$receivedAt" },
+          },
+        },
+        { $sort: { totalDonated: -1 } },
+        { $limit: limit },
+        {
+          $lookup: {
+            from: "donors",
+            localField: "_id",
+            foreignField: "_id",
+            as: "donorDoc",
+          },
+        },
+        { $unwind: { path: "$donorDoc", preserveNullAndEmptyArrays: true } },
+        {
+          $project: {
+            _id: 1,
+            name: { $ifNull: ["$donorDoc.name", "Anonymous Donor"] },
+            totalDonated: 1,
+            donationCount: 1,
+            lastDonated: 1,
+            donorType: { $ifNull: ["$donorDoc.donorType", "individual"] },
+            avatar: "$donorDoc.avatar",
+          },
+        },
+      ]);
+    } else {
+      donors = await Donor.aggregate([
+        { $sort: { totalDonated: -1 } },
+        { $limit: limit },
+        { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, donorType: 1, avatar: 1 } },
+      ]);
+    }
 
     const topDonors = donors.map(donor => ({
       _id: donor._id,
@@ -2159,33 +2611,44 @@ app.get('/api/dashboard/trends', protect, authorizePermission('reports:view'), a
     start.setDate(start.getDate() - (days - 1));
     start.setHours(0, 0, 0, 0);
 
-    const cursor = Donation.find({ receivedAt: { $gte: start } }).cursor();
+    const formatDateKey = (date) => {
+      const d = new Date(date);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+
     const buckets = new Map();
     for (let i = 0; i < days; i++) {
-      const d = new Date(start);
-      d.setDate(start.getDate() + i);
-      d.setHours(0, 0, 0, 0);
-      buckets.set(d.toISOString().slice(0, 10), { label: d, amount: 0, monetary: 0, inKind: 0 });
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i, 12, 0, 0);
+      const key = formatDateKey(d);
+      buckets.set(key, { label: d, amount: 0, monetary: 0, inKind: 0, date: key });
     }
 
-    await cursor.eachAsync(donation => {
-      const day = new Date(donation.receivedAt);
-      day.setHours(0, 0, 0, 0);
-      const key = day.toISOString().slice(0, 10);
-      if (!buckets.has(key)) return;
+    const donations = await Donation.find({
+      receivedAt: { $gte: start },
+      status: { $ne: "cancelled" },
+    });
+
+    for (const donation of donations) {
+      const key = formatDateKey(donation.receivedAt);
+      if (!buckets.has(key)) continue;
       const bucket = buckets.get(key);
-      const amount = ETB_EQUIVALENT_SWITCH(donation);
+      const currency = (donation.currency || "ETB").toUpperCase();
+      const rate = FX_RATES[currency] || 1;
+      const amount = (Number(donation.amount) || 0) * rate;
       bucket.amount += amount;
       if (donation.donationType === "in_kind") bucket.inKind += amount;
       else bucket.monetary += amount;
-    });
+    }
 
     res.send(Array.from(buckets.values()).map(bucket => ({
-      label: bucket.label,
+      label: bucket.label.toISOString(),
       amount: Math.round(bucket.amount),
       monetary: Math.round(bucket.monetary),
       inKind: Math.round(bucket.inKind),
-      date: bucket.label.toISOString().slice(0, 10),
+      date: bucket.date,
     })));
   } catch (err) {
     console.error("Trends error:", err);
@@ -2241,7 +2704,7 @@ app.post('/api/events', protect, authorizePermission('events:create'), async (re
   }
 })
 
-app.get('/api/events', protect, authorizePermission('events:read'), async (req, res) => {
+app.get('/api/events', optionalProtect, async (req, res) => {
   // console.log(req.query)
   let {page = 1, limit = 10, search = '', status, eventType} = req.query;
   limit = Number(limit);
@@ -2270,6 +2733,7 @@ app.get('/api/events', protect, authorizePermission('events:read'), async (req, 
   
 
   try {
+    await syncEventStatuses(new Date());
     // const response = await Event.find(searchQuery).limit(limit).skip((page - 1) * limit);
 
     const result = await Event.aggregate([
@@ -2293,7 +2757,7 @@ app.get('/api/events', protect, authorizePermission('events:read'), async (req, 
           pagination: {
             page: {$literal: page},
             limit: {$literal: limit},
-            total: {$arrayElemAt: ["$metadata.totalRecords", 0]},
+            total: {$ifNull: [{$arrayElemAt: ["$metadata.totalRecords", 0]}, 0]},
             totalPages: {
               $ceil: {
                 $divide: [
@@ -2371,7 +2835,7 @@ app.get('/api/events/:id/stats', protect, authorizePermission('reports:view'), a
   }
 })
 
-app.get('/api/events/:id', protect, authorizePermission('events:read'), async (req, res) =>{
+app.get('/api/events/:id', optionalProtect, async (req, res) =>{
   const {id} = req.params;
   try {
     const response = await Event.findOne({_id: id}).populate([{path: "supportHistory", populate: [{path: "familyId"},{path: "donorId"}]}, {path: "donations"}]);
@@ -2658,6 +3122,7 @@ app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view')
   const prevRangeStart = new Date(now.getFullYear(), now.getMonth() - (monthCount * 2 - 1), 1);
 
   try {
+    await syncEventStatuses(now);
     const [
       prevFamiliesData, 
       prevDonationsData,
