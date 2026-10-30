@@ -69,3 +69,83 @@ describe('Task 1: Contact Mailer Functions', () => {
     assert.match(mail.html, /Almaz/);
   });
 });
+
+let contactRouter;
+try {
+  contactRouter = require('../routes/contact');
+} catch (e) {
+  contactRouter = null;
+}
+
+// Helper to simulate express req/res
+async function executeContactRoute(body) {
+  assert.ok(contactRouter, 'contactRouter must exist and be loadable');
+  let statusCode = 200;
+  let responseData = null;
+
+  const req = { body };
+  const res = {
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json(data) {
+      responseData = data;
+      return this;
+    },
+  };
+
+  const layer = contactRouter.stack.find(
+    (l) => l.route && (l.route.path === '/' || l.route.path === '') && l.route.methods.post
+  );
+  assert.ok(layer, 'POST / route must exist on contactRouter');
+  const handler = layer.route.stack[layer.route.stack.length - 1].handle;
+  await handler(req, res);
+  return { status: statusCode, body: responseData };
+}
+
+describe('Task 2: Contact API Route (POST /api/contact)', () => {
+  it('rejects submissions with missing or invalid fields (400)', async () => {
+    // Missing name
+    const res1 = await executeContactRoute({
+      email: 'test@example.com',
+      phone: '0911223344',
+      message: 'Hello world',
+    });
+    assert.strictEqual(res1.status, 400);
+
+    // Invalid email
+    const res2 = await executeContactRoute({
+      name: 'Abebe',
+      email: 'invalid-email',
+      phone: '0911223344',
+      message: 'Hello world',
+    });
+    assert.strictEqual(res2.status, 400);
+
+    // Empty message
+    const res3 = await executeContactRoute({
+      name: 'Abebe',
+      email: 'test@example.com',
+      phone: '0911223344',
+      message: '',
+    });
+    assert.strictEqual(res3.status, 400);
+  });
+
+  it('processes valid dispatch, emails admin, sends auto-reply, and returns reference code (200)', async () => {
+    const res = await executeContactRoute({
+      name: 'Almaz Bekele',
+      email: 'almaz@example.com',
+      phone: '+251 91 123 4567',
+      subcity: 'Kirkos',
+      subject: 'Urgent Emergency Aid',
+      message: 'Need urgent baby food formula and medical assistance.',
+    });
+
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.success, true);
+    assert.match(res.body.referenceCode, /^DISP-\d{6}$/);
+    assert.ok(res.body.message);
+  });
+});

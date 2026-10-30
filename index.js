@@ -620,6 +620,7 @@ app.post('/api/upload/donor-logo', async (req, res) => {
 });
 
 const adminRoutes = require('./routes/admin');
+const contactRoutes = require('./routes/contact');
 const familyImportRoutes = require('./routes/familyImportRoutes');
 const auditMiddleware = require('./middleware/auditMiddleware');
 const { protect, optionalProtect } = require('./middleware/authMiddleware');
@@ -628,6 +629,7 @@ const { authorizePermission, authorizeSelfOrAdmin, authorizeRoles } = require('.
 // Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/auth', googleAuthRoutes); // Mounts /api/auth/google
+app.use('/api/contact', contactRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/families/import', familyImportRoutes);
 
@@ -1216,7 +1218,7 @@ app.get('/api/support-history', protect, authorizePermission('support:read'), as
   const {page = 1, limit = 50} = req.query;
   const id = req.query.familyId;
   try {
-    const response = await Support.find({familyId: id}).limit(limit * 1).skip((page - 1) * limit).populate("familyId")
+    const response = await Support.find({familyId: id, isDeleted: { $ne: true }}).limit(limit * 1).skip((page - 1) * limit).populate("familyId")
     console.log(response);
     res.status(201).json(response)
   } catch (err) {
@@ -1228,15 +1230,22 @@ app.get('/api/support-history', protect, authorizePermission('support:read'), as
 //donors page
 app.get('/api/donors', protect, authorizePermission('donors:read'), async (req, res) => {
   // console.log(req.query);
-  let {donorType, page = 1, limit = 10, search = ''} = req.query;
+  let {donorType, page = 1, limit = 10, search = '', includeDeleted, deletedFilter} = req.query;
   limit = Number(limit);
   page = Number(page);
   const skip = (page - 1) * limit;
-  let searchQuery = { isDeleted: { $ne: true } };
-  if(search){
-    searchQuery = {name: {$regex: search, $options: 'i'}}
+  let searchQuery = {};
+  if (deletedFilter === 'deleted_only' || donorType === 'deleted') {
+    searchQuery.isDeleted = true;
+  } else if (includeDeleted === 'true' || deletedFilter === 'include_deleted') {
+    // allow both active and soft-deleted records
+  } else {
+    searchQuery.isDeleted = { $ne: true };
   }
-  if(donorType){
+  if(search){
+    searchQuery.name = {$regex: search, $options: 'i'}
+  }
+  if(donorType && donorType !== 'deleted'){
     const types = String(donorType).split(",").map(t => t.trim()).filter(Boolean);
     searchQuery.donorType = types.length > 1 ? { $in: types } : types[0];
   }
@@ -1502,21 +1511,36 @@ app.post('/api/donations/', protect, authorizePermission('donations:create'), as
 
 app.get('/api/donations', protect, authorizePermission('donations:read'), async (req, res) => {
   console.log(req.query);
-  let {search = '', page = 1, limit = 10, status, donationType, donorId} = req.query;
+  let {search = '', page = 1, limit = 10, status, donationType, donorId, includeDeleted, deletedFilter} = req.query;
   limit = Number(limit);
   page = Number(page);
   const skip = (page - 1) * limit;
-  let searchQuery = { isDeleted: { $ne: true } };;
-  if(search){
-    searchQuery = {donorName: {$regex: search, $options: 'i'}}
+  let searchQuery = {};
+
+  if (status === 'deleted' || deletedFilter === 'deleted_only') {
+    searchQuery.isDeleted = true;
+  } else if (includeDeleted === 'true' || deletedFilter === 'include_deleted') {
+    // allow both active and soft-deleted records
+  } else {
+    // Default: hide soft-deleted records
+    searchQuery.isDeleted = { $ne: true };
   }
-  if(status){
-    searchQuery.status = status
+
+  if (search) {
+    const searchRegex = { $regex: search, $options: 'i' };
+    searchQuery.$or = [
+      { donorName: searchRegex },
+      { donationReference: searchRegex },
+      { tx_ref: searchRegex }
+    ];
   }
-  if(donationType){
-    searchQuery.donationType = donationType
+  if (status && status !== 'deleted' && status !== 'all') {
+    searchQuery.status = status;
   }
-  if(donorId){
+  if (donationType && donationType !== 'all') {
+    searchQuery.donationType = donationType;
+  }
+  if (donorId) {
     try {
       searchQuery.donorId = new mongoose.Types.ObjectId(donorId);
     } catch (e) {
