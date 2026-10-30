@@ -45,3 +45,99 @@ describe('Task 1: Donor Thank-You Mailer Function', () => {
     assert.match(mail.text, /Diamond/);
   });
 });
+
+const Donor = require('../models/Donors');
+
+let donorRouter;
+try {
+  donorRouter = require('../routes/donors');
+} catch (e) {
+  donorRouter = null;
+}
+
+async function executeThankRoute(donorId) {
+  assert.ok(donorRouter, 'donorRouter must exist and be loadable');
+  let statusCode = 200;
+  let responseData = null;
+
+  const req = { params: { id: donorId } };
+  const res = {
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json(data) {
+      responseData = data;
+      return this;
+    },
+    send(data) {
+      responseData = data;
+      return this;
+    },
+  };
+
+  const layer = donorRouter.stack.find(
+    (l) => l.route && (l.route.path === '/:id/thank' || l.route.path === '/thank') && l.route.methods.post
+  );
+  assert.ok(layer, 'POST /:id/thank route must exist on donorRouter');
+  const handler = layer.route.stack[layer.route.stack.length - 1].handle;
+  await handler(req, res);
+  return { status: statusCode, body: responseData };
+}
+
+describe('Task 2: Donor Thank Route (POST /api/donors/:id/thank)', () => {
+  it('returns 404 when target donor does not exist', async () => {
+    const origFindById = Donor.findById;
+    Donor.findById = async () => null;
+    try {
+      const res = await executeThankRoute('60c72b2f9b1d8b2bad000000');
+      assert.strictEqual(res.status, 404);
+      assert.match(res.body.error || res.body.message, /not found/i);
+    } finally {
+      Donor.findById = origFindById;
+    }
+  });
+
+  it('returns 400 with hasEmail: false when donor lacks email address', async () => {
+    const origFindById = Donor.findById;
+    Donor.findById = async () => ({
+      _id: '60c72b2f9b1d8b2bad000001',
+      name: 'Abebe Bikila',
+      email: '',
+      phone: '+251911223344',
+      totalDonated: 15000,
+      donationCount: 3,
+    });
+    try {
+      const res = await executeThankRoute('60c72b2f9b1d8b2bad000001');
+      assert.strictEqual(res.status, 400);
+      assert.strictEqual(res.body.hasEmail, false);
+      assert.match(res.body.message || res.body.error, /no.*email/i);
+    } finally {
+      Donor.findById = origFindById;
+    }
+  });
+
+  it('delivers thank-you email and returns 200 when donor has valid email', async () => {
+    let saved = false;
+    const origFindById = Donor.findById;
+    Donor.findById = async () => ({
+      _id: '60c72b2f9b1d8b2bad000002',
+      name: 'Sara Tesfaye',
+      email: 'sara@example.com',
+      phone: '+251922334455',
+      totalDonated: 30000,
+      donationCount: 5,
+      save: async () => { saved = true; },
+    });
+    try {
+      const res = await executeThankRoute('60c72b2f9b1d8b2bad000002');
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.success, true);
+      assert.strictEqual(res.body.recipient, 'sara@example.com');
+      assert.strictEqual(saved, true);
+    } finally {
+      Donor.findById = origFindById;
+    }
+  });
+});

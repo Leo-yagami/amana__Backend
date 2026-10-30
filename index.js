@@ -621,6 +621,7 @@ app.post('/api/upload/donor-logo', async (req, res) => {
 
 const adminRoutes = require('./routes/admin');
 const contactRoutes = require('./routes/contact');
+const donorRoutes = require('./routes/donors');
 const familyImportRoutes = require('./routes/familyImportRoutes');
 const auditMiddleware = require('./middleware/auditMiddleware');
 const { protect, optionalProtect } = require('./middleware/authMiddleware');
@@ -630,6 +631,7 @@ const { authorizePermission, authorizeSelfOrAdmin, authorizeRoles } = require('.
 app.use('/api/auth', authRoutes);
 app.use('/api/auth', googleAuthRoutes); // Mounts /api/auth/google
 app.use('/api/contact', contactRoutes);
+app.use('/api/donors', donorRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/families/import', familyImportRoutes);
 
