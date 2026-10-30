@@ -228,19 +228,19 @@ async function sendContactDispatchEmail({
 
           <!-- Header -->
           <tr>
-            <td style="padding: 24px 32px 16px 32px; border-bottom: 1px solid #F1F5F9;">
+            <td style="padding: 20px 24px 16px 24px; border-bottom: 1px solid #F1F5F9;">
               <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
                 <tr>
-                  <td>
-                    <div style="font-size: 18px; font-weight: 800; letter-spacing: -0.5px; color: #0F172A;">
+                  <td style="vertical-align: middle;">
+                    <div style="font-size: 17px; font-weight: 800; letter-spacing: -0.4px; color: #0F172A; line-height: 1.25;">
                       Amana Direct Aid Network
                     </div>
-                    <div style="font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #64748B; margin-top: 2px;">
+                    <div style="font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #64748B; margin-top: 3px; line-height: 1.3;">
                       Field Headquarters · Direct Dispatch Log
                     </div>
                   </td>
-                  <td align="right">
-                    <span style="display: inline-block; padding: 4px 10px; border-radius: 9999px; background-color: #FEF3C7; color: #92400E; font-size: 11px; font-weight: 700; font-family: monospace;">
+                  <td align="right" nowrap="nowrap" style="white-space: nowrap; vertical-align: middle; padding-left: 12px; width: 1%;">
+                    <span style="display: inline-block; white-space: nowrap; word-break: keep-all; overflow-wrap: normal; hyphens: none; -webkit-hyphens: none; -ms-hyphens: none; padding: 4px 12px; border-radius: 9999px; background-color: #FEF3C7; color: #92400E; font-size: 11px; font-weight: 700; font-family: monospace; letter-spacing: 0.5px; mso-line-height-rule: exactly; line-height: 16px;">
                       ${referenceCode}
                     </span>
                   </td>
@@ -384,19 +384,19 @@ async function sendContactAutoReplyEmail({
 
           <!-- Header -->
           <tr>
-            <td style="padding: 28px 32px 16px 32px; border-bottom: 1px solid #F1F5F9;">
+            <td style="padding: 20px 24px 16px 24px; border-bottom: 1px solid #F1F5F9;">
               <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
                 <tr>
-                  <td>
-                    <div style="font-size: 18px; font-weight: 800; letter-spacing: -0.5px; color: #0F172A;">
+                  <td style="vertical-align: middle;">
+                    <div style="font-size: 17px; font-weight: 800; letter-spacing: -0.4px; color: #0F172A; line-height: 1.25;">
                       Amana Direct Aid
                     </div>
-                    <div style="font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #64748B; margin-top: 2px;">
+                    <div style="font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #64748B; margin-top: 3px; line-height: 1.3;">
                       Direct Dispatch Confirmation
                     </div>
                   </td>
-                  <td align="right">
-                    <span style="display: inline-block; padding: 4px 10px; border-radius: 9999px; background-color: #D1FAE5; color: #065F46; font-size: 11px; font-weight: 700; font-family: monospace;">
+                  <td align="right" nowrap="nowrap" style="white-space: nowrap; vertical-align: middle; padding-left: 12px; width: 1%;">
+                    <span style="display: inline-block; white-space: nowrap; word-break: keep-all; overflow-wrap: normal; hyphens: none; -webkit-hyphens: none; -ms-hyphens: none; padding: 4px 12px; border-radius: 9999px; background-color: #D1FAE5; color: #065F46; font-size: 11px; font-weight: 700; font-family: monospace; letter-spacing: 0.5px; mso-line-height-rule: exactly; line-height: 16px;">
                       ${referenceCode}
                     </span>
                   </td>
@@ -423,7 +423,7 @@ async function sendContactAutoReplyEmail({
                     <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.15em; color: #64748B; margin-bottom: 6px; font-weight: 600;">
                       Dispatch Tracking Code
                     </div>
-                    <div style="font-size: 26px; font-weight: 800; letter-spacing: 2px; color: #0F172A; font-family: monospace;">
+                    <div style="font-size: 26px; font-weight: 800; letter-spacing: 2px; color: #0F172A; font-family: monospace; white-space: nowrap; word-break: keep-all; hyphens: none; -webkit-hyphens: none; -ms-hyphens: none;">
                       ${referenceCode}
                     </div>
                     <div style="font-size: 12px; color: #059669; margin-top: 6px; font-weight: 500;">

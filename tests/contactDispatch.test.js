@@ -43,6 +43,9 @@ describe('Task 1: Contact Mailer Functions', () => {
     assert.match(mail.html, /\+251911234567/);
     assert.match(mail.html, /Kirkos/);
     assert.match(mail.html, /Need urgent assistance for vulnerable family/);
+    // Ensure reference code pill is strictly non-wrapping across lines
+    assert.match(mail.html, /nowrap/i, 'Reference pill cell must have nowrap attribute or style');
+    assert.match(mail.html, /white-space:\s*nowrap/i, 'Reference pill must have white-space: nowrap');
   });
 
   it('sendContactAutoReplyEmail sends branded confirmation to visitor with reference code', async () => {
@@ -67,6 +70,9 @@ describe('Task 1: Contact Mailer Functions', () => {
     assert.match(mail.subject, /DISP-847291/);
     assert.match(mail.html, /DISP-847291/);
     assert.match(mail.html, /Almaz/);
+    // Ensure reference code pill and badge have nowrap styling
+    assert.match(mail.html, /nowrap/i, 'Auto-reply reference pill cell must have nowrap');
+    assert.match(mail.html, /white-space:\s*nowrap/i, 'Auto-reply reference pill must have white-space: nowrap');
   });
 });
 
