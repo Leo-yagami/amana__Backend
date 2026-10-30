@@ -101,6 +101,10 @@ const donorSchema = new mongoose.Schema(
       type: Date, 
       default: null,
     },
+    lastThankedAt: {
+      type: Date,
+      default: null,
+    },
     donationCount: {
       type: Number,
       default: 0

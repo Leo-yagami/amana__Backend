@@ -1321,6 +1321,20 @@ app.post('/api/donors', protect, authorizePermission('donors:create'), async (re
   }
 })
 
+// Fast donor lookup for select dropdowns & search (avoids heavy unprojected aggregations)
+app.get('/api/donors/lookup', protect, authorizePermission('donors:read'), async (req, res) => {
+  try {
+    const donors = await Donor.find({ isDeleted: { $ne: true } })
+      .select('_id name donorCode donorType')
+      .sort({ name: 1 })
+      .lean();
+    res.json(donors);
+  } catch (err) {
+    console.error('Error in /api/donors/lookup:', err);
+    res.status(500).json({ message: 'Failed to fetch donor lookup list' });
+  }
+});
+
 app.get('/api/donors/:id', protect, authorizePermission('donors:read'), async (req, res) => {
   const id = req.params.id;
   try {
@@ -2424,7 +2438,7 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
       },
       donations: {
         totalCount: dn.totalCount || 0,
-        recurringCount: 0,
+        recurringCount: returningDonors || 0,
         totalAmount: totalEtb,
         receivedCount,
         monthlyAmount: monthlyEtb,
@@ -2496,6 +2510,7 @@ app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'
             totalDonated: 1,
             donationCount: 1,
             lastDonated: 1,
+            lastThankedAt: "$donorDoc.lastThankedAt",
             donorType: { $ifNull: ["$donorDoc.donorType", "individual"] },
             avatar: "$donorDoc.avatar",
           },
@@ -2505,7 +2520,7 @@ app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'
       donors = await Donor.aggregate([
         { $sort: { totalDonated: -1 } },
         { $limit: limit },
-        { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, donorType: 1, avatar: 1 } },
+        { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, lastThankedAt: 1, donorType: 1, avatar: 1 } },
       ]);
     }
 
@@ -2521,6 +2536,7 @@ app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'
       count: donor.donationCount || 0,
       donationCount: donor.donationCount || 0,
       lastDonation: donor.lastDonated || null,
+      lastThankedAt: donor.lastThankedAt || null,
       avatar: (donor.name || "D")
         .trim()
         .split(/\s+/)

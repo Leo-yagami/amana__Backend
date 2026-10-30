@@ -120,24 +120,46 @@ describe('Task 2: Donor Thank Route (POST /api/donors/:id/thank)', () => {
 
   it('delivers thank-you email and returns 200 when donor has valid email', async () => {
     let saved = false;
+    let savedDonor = null;
     const origFindById = Donor.findById;
-    Donor.findById = async () => ({
-      _id: '60c72b2f9b1d8b2bad000002',
-      name: 'Sara Tesfaye',
-      email: 'sara@example.com',
-      phone: '+251922334455',
-      totalDonated: 30000,
-      donationCount: 5,
-      save: async () => { saved = true; },
-    });
+    Donor.findById = async () => {
+      const doc = {
+        _id: '60c72b2f9b1d8b2bad000002',
+        name: 'Sara Tesfaye',
+        email: 'sara@example.com',
+        phone: '+251922334455',
+        totalDonated: 30000,
+        donationCount: 5,
+        lastThankedAt: null,
+        save: async function () {
+          saved = true;
+          savedDonor = this;
+        },
+      };
+      return doc;
+    };
     try {
       const res = await executeThankRoute('60c72b2f9b1d8b2bad000002');
       assert.strictEqual(res.status, 200);
       assert.strictEqual(res.body.success, true);
       assert.strictEqual(res.body.recipient, 'sara@example.com');
       assert.strictEqual(saved, true);
+      assert.ok(savedDonor.lastThankedAt instanceof Date, 'donor.lastThankedAt must be a Date');
+      assert.ok(res.body.thankedAt, 'response must include thankedAt timestamp');
     } finally {
       Donor.findById = origFindById;
     }
+  });
+
+  it('verifies lastThankedAt field is declared in Donor mongoose schema', () => {
+    assert.ok(
+      Donor.schema.paths.lastThankedAt,
+      'Donor schema must declare lastThankedAt field to prevent Mongoose dropping it on save'
+    );
+    assert.strictEqual(
+      Donor.schema.paths.lastThankedAt.instance,
+      'Date',
+      'lastThankedAt must be Date instance'
+    );
   });
 });
