@@ -2,7 +2,9 @@ const express = require('express');
 const passport = require('passport');
 const crypto = require('crypto');
 const generateToken = require('../utils/generateToken');
-const Donor = require('../models/Donors')
+const Donor = require('../models/Donors');
+const User = require('../models/User');
+const { computeUserPermissions } = require('../middleware/authorize');
 
 const googleAuthRoutes = express.Router();
 
@@ -40,6 +42,9 @@ googleAuthRoutes.get('/google/callback',
         console.error('No user found after Google auth');
         return res.redirect('/login?error=google_failed');
       }
+      if (req.user.isActive === false) {
+        return res.redirect(`${getClientUrl()}/login?error=account_disabled`);
+      }
       next();
     });
   },
@@ -62,11 +67,14 @@ googleAuthRoutes.get('/google/callback',
       const code = crypto.randomBytes(32).toString('hex');
 
       // Store user info keyed by code (expires in 60 s)
+      const permissions = computeUserPermissions(req.user);
       handoffStore.set(code, {
         userId: req.user._id,
         userName: req.user.name,
         userEmail: req.user.email,
         userAvatar: req.user.avatar,
+        role: req.user.role,
+        permissions,
       });
       setTimeout(() => handoffStore.delete(code), 60 * 1000);
 
@@ -85,7 +93,7 @@ googleAuthRoutes.get('/google/callback',
 );
 
 // ── Exchange one-time code for an HttpOnly JWT cookie ──
-googleAuthRoutes.post('/exchange', (req, res) => {
+googleAuthRoutes.post('/exchange', async (req, res) => {
   const { code } = req.body;
 
   if (!code) {
@@ -100,8 +108,19 @@ googleAuthRoutes.post('/exchange', (req, res) => {
   // One-time use — delete immediately
   handoffStore.delete(code);
 
+  const user = await User.findById(record.userId);
+  if (user && user.isActive === false) {
+    return res.status(403).json({
+      message: 'Your account has been deactivated. Please contact an administrator.',
+      code: 'ACCOUNT_DISABLED'
+    });
+  }
+
   // Set the HttpOnly JWT cookie (same generateToken you already use)
   const token = generateToken(res, record.userId, record.userName, record.userEmail);
+
+  const finalRole = user ? user.role : (record.role || 'donor');
+  const finalPerms = user ? computeUserPermissions(user) : (record.permissions || []);
 
   return res.status(200).json({
     message: 'ok',
@@ -110,9 +129,12 @@ googleAuthRoutes.post('/exchange', (req, res) => {
       fullName: record.userName,
       email: record.userEmail,
       avatar: record.userAvatar,
+      role: finalRole,
+      permissions: finalPerms,
     },
     token
   });
 });
 
 module.exports = { googleAuthRoutes };
+

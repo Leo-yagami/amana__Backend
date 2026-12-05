@@ -457,3 +457,59 @@ describe('Task 3: Permanent Deletion & Bulk Audit Log Reversion', () => {
     assert.strictEqual(mockDonations.find(d => d._id === 'dono-102')?.amount, 8000);
   });
 });
+
+describe('Task 4: Search & Soft-Deleted Filtering Query Builder', () => {
+  function buildDonationSearchQuery(query) {
+    let { search = '', status, donationType, donorId, includeDeleted, deletedFilter } = query;
+    let searchQuery = {};
+
+    if (status === 'deleted' || deletedFilter === 'deleted_only') {
+      searchQuery.isDeleted = true;
+    } else if (includeDeleted === 'true' || deletedFilter === 'include_deleted') {
+      // allow both active and soft-deleted records
+    } else {
+      searchQuery.isDeleted = { $ne: true };
+    }
+
+    if (search) {
+      const searchRegex = { $regex: search, $options: 'i' };
+      searchQuery.$or = [
+        { donorName: searchRegex },
+        { donationReference: searchRegex },
+        { tx_ref: searchRegex }
+      ];
+    }
+    if (status && status !== 'deleted' && status !== 'all') {
+      searchQuery.status = status;
+    }
+    if (donationType && donationType !== 'all') {
+      searchQuery.donationType = donationType;
+    }
+    return searchQuery;
+  }
+
+  it('excludes soft-deleted donations by default when searching', () => {
+    const query = buildDonationSearchQuery({ search: 'Abebe' });
+    assert.deepStrictEqual(query.isDeleted, { $ne: true });
+    assert.ok(query.$or, 'Must have $or search conditions');
+    assert.strictEqual(query.$or.length, 3);
+  });
+
+  it('includes soft-deleted donations when deletedFilter is include_deleted', () => {
+    const query = buildDonationSearchQuery({ search: 'Abebe', deletedFilter: 'include_deleted' });
+    assert.strictEqual(query.isDeleted, undefined, 'isDeleted should not be restricted');
+    assert.ok(query.$or);
+  });
+
+  it('filters strictly for soft-deleted donations when deletedFilter is deleted_only', () => {
+    const query = buildDonationSearchQuery({ search: 'Abebe', deletedFilter: 'deleted_only' });
+    assert.strictEqual(query.isDeleted, true);
+    assert.ok(query.$or);
+  });
+
+  it('filters strictly for soft-deleted donations when status is deleted', () => {
+    const query = buildDonationSearchQuery({ status: 'deleted' });
+    assert.strictEqual(query.isDeleted, true);
+    assert.strictEqual(query.status, undefined, 'status should not be set to deleted string on DB field');
+  });
+});

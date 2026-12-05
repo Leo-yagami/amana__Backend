@@ -170,14 +170,31 @@ function makeFamilyCode() {
 }
 
 FamilySchema.pre("validate", async function () {
-  // 1. Sync isVerified with registrationStatus
-  if (this.registrationStatus === "verified") {
-    this.isVerified = true;
-    if (!this.verifiedAt) {
-      this.verifiedAt = new Date();
+  const head = this.familyHead;
+  const hasHead = Boolean(
+    head &&
+    typeof head === "string" &&
+    head.trim() &&
+    head.trim().toLowerCase() !== "unknown head" &&
+    head.trim().toLowerCase() !== "n/a"
+  );
+
+  if (!hasHead) {
+    if (this.registrationStatus === "verified") {
+      throw new Error("Cannot verify a family without a family head. Please add a family head first.");
     }
-  } else if (this.registrationStatus === "pending" || this.registrationStatus === "incomplete" || this.registrationStatus === "rejected") {
+    this.registrationStatus = "incomplete";
     this.isVerified = false;
+  } else {
+    // 1. Sync isVerified with registrationStatus
+    if (this.registrationStatus === "verified") {
+      this.isVerified = true;
+      if (!this.verifiedAt) {
+        this.verifiedAt = new Date();
+      }
+    } else if (this.registrationStatus === "pending" || this.registrationStatus === "incomplete" || this.registrationStatus === "rejected") {
+      this.isVerified = false;
+    }
   }
 
   // 2. Automatically sync familyClassification from members[].memberClassification

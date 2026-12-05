@@ -62,7 +62,7 @@ const eventSchema = new mongoose.Schema(
 
     isActive: {
       type: Boolean,
-      default: true,
+      default: false,
     },
 
     targetAmount: {
@@ -125,6 +125,11 @@ const eventSchema = new mongoose.Schema(
     _count: {
       donation: {type: Number, default: 0},
       supportHistory: {type: Number, default: 0},
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     }
   },
   { timestamps: true }

@@ -20,10 +20,32 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ message: 'User not found' });
     }
     
+    if (req.user.isActive === false) {
+      return res.status(401).json({ message: 'Account has been disabled' });
+    }
+    
     next();
   } catch (error) {
     res.status(401).json({ message: 'Not authorized, token failed' });
   }
 };
 
-module.exports = { protect };
+const optionalProtect = async (req, res, next) => {
+  try {
+    let token = req.cookies?.token;
+
+    if (req.headers?.authorization && req.headers.authorization.startsWith('Bearer')) {
+      token = req.headers.authorization.split(' ')[1];
+    }
+
+    if (token) {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      req.user = await User.findById(decoded.userId).select('-password');
+    }
+  } catch (error) {
+    // Non-blocking for public routes
+  }
+  next();
+};
+
+module.exports = { protect, optionalProtect };

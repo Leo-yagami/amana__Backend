@@ -105,6 +105,11 @@ const donorSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // badge history – an array of objects `{ name:string, earnedAt:Date }`
+    badges: [{
+      name: { type: String, required: true },
+      earnedAt: { type: Date, required: true },
+    }],
     donationCount: {
       type: Number,
       default: 0

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Donor = require('../models/Donors');
 const { sendDonorThankYouEmail } = require('../utils/mailer');
+const { canSendThank } = require('../utils/thankPolicy');
 const { protect } = require('../middleware/authMiddleware');
 const { authorizePermission } = require('../middleware/authorize');
 
@@ -24,6 +25,14 @@ router.post('/:id/thank', protect, authorizePermission('donors:read'), async (re
         message: `No email on file for ${donor.name}. Update their profile to send thanks.`,
         donorId: donor._id,
         hasEmail: false,
+      });
+    }
+
+    const eligibility = canSendThank(donor);
+    if (!eligibility.allowed) {
+      return res.status(400).json({
+        error: 'Thank-you not allowed',
+        message: eligibility.reason,
       });
     }
 

@@ -8,7 +8,9 @@ const ExtractionJob = require("../models/ExtractionJob");
 /**
  * Deterministically normalizes extracted Amharic intake form data.
  */
-function normalizeExtractedData(raw, fileName = "") {
+// PREVIOUS:
+// function normalizeExtractedData(raw, fileName = "") {
+function normalizeExtractedData(raw, fileName = "", fileUrl = "") {
   const flags = [];
   const rawFather = raw.father || {};
   const rawMother = raw.mother || {};
@@ -231,8 +233,20 @@ function normalizeExtractedData(raw, fileName = "") {
     isVerified: status === "clean",
     familyClassification: Array.from(familyClasses),
     members,
+    // PREVIOUS:
+    // description: `Imported from Amharic form photo (${fileName})`,
+    // notes: flags.map((f) => f.message).join("; "),
     description: `Imported from Amharic form photo (${fileName})`,
     notes: flags.map((f) => f.message).join("; "),
+    documents: fileUrl
+      ? [
+          {
+            title: `Registration Form (${fileName || "Intake Photo"})`,
+            url: fileUrl,
+            uploadedAt: new Date(),
+          },
+        ]
+      : [],
   };
 
   return {
@@ -413,7 +427,9 @@ async function processExtractionJob(jobId) {
               rawData = generateHeuristicFormData(item.originalFileName);
             }
 
-            const normalized = normalizeExtractedData(rawData, item.originalFileName);
+            // PREVIOUS:
+            // const normalized = normalizeExtractedData(rawData, item.originalFileName);
+            const normalized = normalizeExtractedData(rawData, item.originalFileName, item.fileUrl);
             item.status = normalized.status;
             item.confidence = normalized.confidence;
             item.flags = normalized.flags;

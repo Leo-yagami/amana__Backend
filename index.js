@@ -2511,6 +2511,8 @@ app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'
             donationCount: 1,
             lastDonated: 1,
             lastThankedAt: "$donorDoc.lastThankedAt",
+            firstDonatedAt: "$donorDoc.firstDonatedAt",
+            badges: { $ifNull: ["$donorDoc.badges", []] },
             donorType: { $ifNull: ["$donorDoc.donorType", "individual"] },
             avatar: "$donorDoc.avatar",
           },
@@ -2520,7 +2522,7 @@ app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'
       donors = await Donor.aggregate([
         { $sort: { totalDonated: -1 } },
         { $limit: limit },
-        { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, lastThankedAt: 1, donorType: 1, avatar: 1 } },
+        { $project: { _id: 1, name: 1, totalDonated: 1, donationCount: 1, lastDonated: 1, lastThankedAt: 1, firstDonatedAt: 1, badges: 1, donorType: 1, avatar: 1 } },
       ]);
     }
 
@@ -2537,6 +2539,8 @@ app.get('/api/dashboard/top-donors', protect, authorizePermission('reports:view'
       donationCount: donor.donationCount || 0,
       lastDonation: donor.lastDonated || null,
       lastThankedAt: donor.lastThankedAt || null,
+      firstDonatedAt: donor.firstDonatedAt || null,
+      badges: donor.badges || [],
       avatar: (donor.name || "D")
         .trim()
         .split(/\s+/)
@@ -2643,60 +2647,148 @@ app.get('/api/dashboard/recent-activities', protect, authorizePermission('dashbo
   }
 })
 
-//Tending chart data for the dashboard
-app.get('/api/dashboard/trends', protect, authorizePermission('reports:view'), async (req, res) => {
-  const range = req.query.range === "month" ? "month" : "week";
+// Trending chart data for the dashboard with period range support (1M, 3M, 6M, 1Y, Total)
+app.get('/api/dashboard/trends', protect, authorizePermission('dashboard:view_limited'), async (req, res) => {
+  const reqRange = req.query.range || "1M";
   try {
     const now = new Date();
-    const days = range === "month" ? 30 : 7;
-    const start = new Date(now);
-    start.setDate(start.getDate() - (days - 1));
-    start.setHours(0, 0, 0, 0);
+    let buckets = [];
+    let start = new Date(now);
 
-    const formatDateKey = (date) => {
-      const d = new Date(date);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    };
-
-    const buckets = new Map();
-    for (let i = 0; i < days; i++) {
-      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i, 12, 0, 0);
-      const key = formatDateKey(d);
-      buckets.set(key, { label: d, amount: 0, monetary: 0, inKind: 0, date: key });
+    if (reqRange === "week" || reqRange === "7D") {
+      const days = 7;
+      start.setDate(start.getDate() - (days - 1));
+      start.setHours(0, 0, 0, 0);
+      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      for (let i = 0; i < days; i++) {
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+        const nextD = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i + 1);
+        buckets.push({
+          name: dayNames[d.getDay()],
+          startDate: d,
+          endDate: nextD,
+          amount: 0,
+          monetary: 0,
+          inKind: 0,
+        });
+      }
+    } else if (reqRange === "1M" || reqRange === "month") {
+      const days = 28;
+      start.setDate(start.getDate() - (days - 1));
+      start.setHours(0, 0, 0, 0);
+      for (let i = 0; i < 4; i++) {
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + (i * 7));
+        const nextD = new Date(start.getFullYear(), start.getMonth(), start.getDate() + ((i + 1) * 7));
+        buckets.push({
+          name: `Week ${i + 1}`,
+          startDate: d,
+          endDate: nextD,
+          amount: 0,
+          monetary: 0,
+          inKind: 0,
+        });
+      }
+    } else if (reqRange === "3M") {
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (let i = 2; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const nextD = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+        if (i === 2) start = d;
+        buckets.push({
+          name: monthNames[d.getMonth()],
+          startDate: d,
+          endDate: nextD,
+          amount: 0,
+          monetary: 0,
+          inKind: 0,
+        });
+      }
+    } else if (reqRange === "6M") {
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const nextD = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+        if (i === 5) start = d;
+        buckets.push({
+          name: monthNames[d.getMonth()],
+          startDate: d,
+          endDate: nextD,
+          amount: 0,
+          monetary: 0,
+          inKind: 0,
+        });
+      }
+    } else if (reqRange === "1Y") {
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (let i = 11; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const nextD = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+        if (i === 11) start = d;
+        buckets.push({
+          name: monthNames[d.getMonth()],
+          startDate: d,
+          endDate: nextD,
+          amount: 0,
+          monetary: 0,
+          inKind: 0,
+        });
+      }
+    } else {
+      // 'Total': 8 quarterly buckets
+      for (let i = 7; i >= 0; i--) {
+        const currentQuarter = Math.floor(now.getMonth() / 3);
+        const targetTotalQuarters = (now.getFullYear() * 4 + currentQuarter) - i;
+        const year = Math.floor(targetTotalQuarters / 4);
+        const q = ((targetTotalQuarters % 4) + 4) % 4;
+        const d = new Date(year, q * 3, 1);
+        const nextD = new Date(year, (q + 1) * 3, 1);
+        if (i === 7) start = d;
+        buckets.push({
+          name: `${year} Q${q + 1}`,
+          startDate: d,
+          endDate: nextD,
+          amount: 0,
+          monetary: 0,
+          inKind: 0,
+        });
+      }
     }
 
     const donations = await Donation.find({
       receivedAt: { $gte: start },
       status: { $ne: "cancelled" },
-    });
+    }).lean();
 
     for (const donation of donations) {
-      const key = formatDateKey(donation.receivedAt);
-      if (!buckets.has(key)) continue;
-      const bucket = buckets.get(key);
+      const recDate = new Date(donation.receivedAt);
+      const bucket = buckets.find(b => recDate >= b.startDate && recDate < b.endDate);
+      if (!bucket) continue;
+
       const currency = (donation.currency || "ETB").toUpperCase();
       const rate = FX_RATES[currency] || 1;
-      const amount = (Number(donation.amount) || 0) * rate;
-      bucket.amount += amount;
-      if (donation.donationType === "in_kind") bucket.inKind += amount;
-      else bucket.monetary += amount;
+      const val = (Number(donation.amount) || 0) * rate;
+
+      if (donation.donationType === "in_kind") {
+        bucket.inKind += val;
+      } else {
+        bucket.monetary += val;
+        bucket.amount += val;
+      }
     }
 
-    res.send(Array.from(buckets.values()).map(bucket => ({
-      label: bucket.label.toISOString(),
-      amount: Math.round(bucket.amount),
-      monetary: Math.round(bucket.monetary),
-      inKind: Math.round(bucket.inKind),
-      date: bucket.date,
+    res.json(buckets.map(b => ({
+      name: b.name,
+      amount: Math.round(b.amount),
+      monetary: Math.round(b.monetary),
+      inKind: Math.round(b.inKind),
+      total: Math.round(b.amount + b.inKind),
+      startDate: b.startDate.toISOString(),
     })));
   } catch (err) {
     console.error("Trends error:", err);
     res.status(500).json({ error: "Failed to fetch trends" });
   }
-})
+});
 
 //Fuck the approved families, we need the urgent ones first
 app.get('/api/dashboard/urgent-families', protect, authorizePermission('dashboard:view_limited'), async (req, res) => {
@@ -3168,6 +3260,7 @@ app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view')
     const [
       prevFamiliesData, 
       prevDonationsData,
+      curDonationsData,
       prevEventsData,
       urgencyData,
       donorTypeData,
@@ -3184,9 +3277,39 @@ app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view')
       ]),
 
       // Previous range: donations
+      // Donation.aggregate([
+      //   { $match: { receivedAt: { $gte: prevRangeStart, $lt: prevRangeEnd } } },
+      //   { $group: { _id: null, total: { $sum: "$amount" } } }
+      // ]),
+
+      // Previous range: donations (total, count, distinct donors)
       Donation.aggregate([
         { $match: { receivedAt: { $gte: prevRangeStart, $lt: prevRangeEnd } } },
-        { $group: { _id: null, total: { $sum: "$amount" } } }
+        { $group: {
+            _id: null,
+            total: { $sum: "$amount" },
+            count: { $sum: { $cond: [{ $gt: ["$amount", 0] }, 1, 0] } },
+            donors: { $addToSet: "$donorId" },
+        }},
+        { $project: {
+            _id: 0, total: 1, count: 1,
+            donorCount: { $size: { $filter: { input: "$donors", as: "d", cond: { $ne: ["$$d", null] } } } },
+        }},
+      ]),
+
+      // Current range: same shape
+      Donation.aggregate([
+        { $match: { receivedAt: { $gte: rangeStart } } },
+        { $group: {
+            _id: null,
+            total: { $sum: "$amount" },
+            count: { $sum: { $cond: [{ $gt: ["$amount", 0] }, 1, 0] } },
+            donors: { $addToSet: "$donorId" },
+        }},
+        { $project: {
+            _id: 0, total: 1, count: 1,
+            donorCount: { $size: { $filter: { input: "$donors", as: "d", cond: { $ne: ["$$d", null] } } } },
+        }},
       ]),
 
       // Previous range: events
@@ -3256,6 +3379,15 @@ app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view')
     const prevFamilies  = prevFamiliesData[0]?.total ?? 0;
     const prevDonations = prevDonationsData[0]?.total ?? 0;
     const prevEvents    = prevEventsData[0]?.total ?? 0;
+
+    const prevDonorCount = prevDonationsData[0]?.donorCount ?? 0;
+    const curDonorCount  = curDonationsData[0]?.donorCount ?? 0;
+
+    // Avg is over donations with a positive amount, so in-kind rows don't drag it down.
+    const prevAvg = prevDonations && prevDonationsData[0]?.count
+      ? prevDonations / prevDonationsData[0].count : 0;
+    const curAvg = curDonationsData[0]?.count
+      ? curDonationsData[0].total / curDonationsData[0].count : 0;
 
     for (let i = monthCount - 1; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
@@ -3328,6 +3460,8 @@ app.get('/api/dashboard/analytics', protect, authorizePermission('reports:view')
         families:  { total: totalFamilies,  change: calcChange(totalFamilies,  prevFamilies) },
         donations: { total: totalDonations, change: calcChange(totalDonations, prevDonations) },
         events:    { total: totalEvents,    change: calcChange(totalEvents, prevEvents) },
+        donors:      { total: curDonorCount, change: calcChange(curDonorCount, prevDonorCount) },
+        avgDonation: { value: Math.round(curAvg), change: calcChange(curAvg, prevAvg) },
       },
       monthlyTrends: {
         labels: trendsLabels,
