@@ -623,6 +623,7 @@ const adminRoutes = require('./routes/admin');
 const contactRoutes = require('./routes/contact');
 const donorRoutes = require('./routes/donors');
 const familyImportRoutes = require('./routes/familyImportRoutes');
+const { proofsRouter, verifyRouter } = require('./routes/proofs');
 const auditMiddleware = require('./middleware/auditMiddleware');
 const { protect, optionalProtect } = require('./middleware/authMiddleware');
 const { authorizePermission, authorizeSelfOrAdmin, authorizeRoles } = require('./middleware/authorize');
@@ -634,6 +635,8 @@ app.use('/api/contact', contactRoutes);
 app.use('/api/donors', donorRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/families/import', familyImportRoutes);
+app.use('/api/proofs', proofsRouter);
+app.use('/api/verify', verifyRouter);
 
 // Apply audit logging to all subsequent routes (which handle CRUD for business entities)
 app.use(auditMiddleware);
@@ -2305,13 +2308,14 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
         { $group: { _id: null, total: { $sum: 1 } } }
       ]),
 
-      // All-time donations, ETB-converted, plus counts
+      // All-time donations, ETB-converted, plus counts (excluding soft-deleted; amount sums received only)
       Donation.aggregate([
+        { $match: { isDeleted: { $ne: true } } },
         { $group: {
             _id: null,
             totalCount: { $sum: 1 },
             receivedCount: { $sum: { $cond: [{ $eq: ["$status", "received"] }, 1, 0] } },
-            totalAmount: { $sum: ETB_EQUIVALENT_SWITCH },
+            totalAmount: { $sum: { $cond: [{ $eq: ["$status", "received"] }, ETB_EQUIVALENT_SWITCH, 0] } },
         }}
       ]),
 
@@ -2326,7 +2330,7 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
 
       // This month: donation totals (ETB) + distinct donor ids active this month
       Donation.aggregate([
-        { $match: { receivedAt: { $gte: monthStart, $lt: monthEnd } } },
+        { $match: { isDeleted: { $ne: true }, status: "received", receivedAt: { $gte: monthStart, $lt: monthEnd } } },
         { $group: {
             _id: null,
             monthlyAmount: { $sum: ETB_EQUIVALENT_SWITCH },
@@ -2337,7 +2341,7 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
 
       // Previous month donations (ETB) — for % change + donor delta
       Donation.aggregate([
-        { $match: { receivedAt: { $gte: prevMonthStart, $lt: monthStart } } },
+        { $match: { isDeleted: { $ne: true }, status: "received", receivedAt: { $gte: prevMonthStart, $lt: monthStart } } },
         { $group: {
             _id: null,
             prevAmount: { $sum: ETB_EQUIVALENT_SWITCH },
@@ -2359,13 +2363,13 @@ app.get('/api/dashboard/overview', protect, authorizePermission('dashboard:view_
 
       // In-kind totals (ETB-valued)
       Donation.aggregate([
-        { $match: { donationType: "in_kind" } },
+        { $match: { isDeleted: { $ne: true }, status: "received", donationType: "in_kind" } },
         { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: { $ifNull: [ETB_EQUIVALENT_SWITCH, 0] } } } }
       ]),
 
       // Last 7 days (rolling week) donations (ETB) + distinct donor ids active this week
       Donation.aggregate([
-        { $match: { receivedAt: { $gte: weekStart } } },
+        { $match: { isDeleted: { $ne: true }, status: "received", receivedAt: { $gte: weekStart } } },
         {
           $group: {
             _id: null,
@@ -2755,8 +2759,9 @@ app.get('/api/dashboard/trends', protect, authorizePermission('dashboard:view_li
     }
 
     const donations = await Donation.find({
+      isDeleted: { $ne: true },
+      status: "received",
       receivedAt: { $gte: start },
-      status: { $ne: "cancelled" },
     }).lean();
 
     for (const donation of donations) {
@@ -3557,6 +3562,16 @@ app.get('/api/notifications/due-promised', authenticateToken, async (req, res) =
   } catch (err) {
     res.status(500).json({ error: "Failed to check promised donations" });
   }
+});
+
+// Error handler for HttpError (e.g. proofService) and unhandled route errors
+app.use((err, req, res, next) => {
+  const status = err.status || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({
+    code: err.code || 'internal_error',
+    message: status >= 500 ? 'Server error' : err.message,
+  });
 });
 
 const PORT = process.env.PORT || 3000;
