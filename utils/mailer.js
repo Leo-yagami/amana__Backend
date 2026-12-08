@@ -21,12 +21,41 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-// Warm up the connection pool in the background on startup
-transporter.verify().then(() => {
-  console.log('[SMTP Mailer] Persistent Gmail SMTP connection pool initialized and verified successfully');
-}).catch(err => {
-  console.warn('[SMTP Mailer Warning] Initial connection pool verification deferred:', err.message);
-});
+// Warm up the connection pool in the background on startup (only when not using Resend HTTPS API)
+if (!process.env.RESEND_API_KEY) {
+  transporter.verify().then(() => {
+    console.log('[SMTP Mailer] Persistent Gmail SMTP connection pool initialized and verified successfully');
+  }).catch(err => {
+    console.warn('[SMTP Mailer Warning] Initial connection pool verification deferred:', err.message);
+  });
+}
+
+async function sendEmail(mailOptions) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (apiKey) {
+    const from = process.env.RESEND_FROM || 'Amana Direct Aid <onboarding@resend.dev>';
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: Array.isArray(mailOptions.to) ? mailOptions.to : [mailOptions.to],
+        subject: mailOptions.subject,
+        html: mailOptions.html,
+        text: mailOptions.text,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.message || `Resend API error (${res.status})`);
+    }
+    return { messageId: data.id };
+  }
+  return transporter.sendMail(mailOptions);
+}
 
 /**
  * Build an authentic branded OTP email payload optimized for 100% inbox placement
@@ -249,7 +278,7 @@ This is an automated transactional security message sent to ${to}.
  */
 async function sendOtpEmail(options) {
   const payload = buildOtpEmailPayload(options);
-  const info = await transporter.sendMail(payload);
+  const info = await sendEmail(payload);
   return info;
 }
 
@@ -404,7 +433,7 @@ Reply directly to this email to respond to ${name} (${email}).
 Amana Direct Aid Network · Addis Ababa, Ethiopia
   `.trim();
 
-  const info = await transporter.sendMail({
+  const info = await sendEmail({
     from: process.env.EMAIL_FROM || `"Amana Direct Aid" <${process.env.SMTP_USER}>`,
     to: adminRecipient,
     replyTo: email,
@@ -551,7 +580,7 @@ Amana Direct Aid Network
 Kirkos Sub-City, Addis Ababa, Ethiopia
   `.trim();
 
-  const info = await transporter.sendMail({
+  const info = await sendEmail({
     from: process.env.EMAIL_FROM || `"Amana Direct Aid" <${process.env.SMTP_USER}>`,
     to,
     replyTo: process.env.CONTACT_EMAIL || process.env.SMTP_USER,
@@ -729,7 +758,7 @@ Kirkos Sub-City, Addis Ababa, Ethiopia
 ACSO Registration Certificate No. 4182
   `.trim();
 
-  const info = await transporter.sendMail({
+  const info = await sendEmail({
     from: process.env.EMAIL_FROM || `"Amana Direct Aid" <${process.env.SMTP_USER}>`,
     to,
     replyTo: process.env.CONTACT_EMAIL || process.env.SMTP_USER,
