@@ -42,7 +42,7 @@ googleAuthRoutes.get('/google/callback',
         console.error('No user found after Google auth');
         return res.redirect('/login?error=google_failed');
       }
-      if (req.user.isActive === false) {
+      if (req.user.isDeleted === true || req.user.isActive === false) {
         return res.redirect(`${getClientUrl()}/login?error=account_disabled`);
       }
       next();
@@ -55,6 +55,7 @@ googleAuthRoutes.get('/google/callback',
         name: req.user.name,
         email: req.user.email,
         donorType: 'Individual',
+        userId: req.user._id,
         notes: 'logged in from google!'
       };
 
@@ -109,7 +110,7 @@ googleAuthRoutes.post('/exchange', async (req, res) => {
   handoffStore.delete(code);
 
   const user = await User.findById(record.userId);
-  if (user && user.isActive === false) {
+  if (user && (user.isDeleted === true || user.isActive === false)) {
     return res.status(403).json({
       message: 'Your account has been deactivated. Please contact an administrator.',
       code: 'ACCOUNT_DISABLED'

@@ -20,7 +20,7 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ message: 'User not found' });
     }
     
-    if (req.user.isActive === false) {
+    if (req.user.isDeleted === true || req.user.isActive === false) {
       return res.status(401).json({ message: 'Account has been disabled' });
     }
     

@@ -151,6 +151,7 @@ router.delete('/users/:id/soft', async (req, res) => {
     };
 
     user.isDeleted = true;
+    user.isActive = false;
     user.deletedAt = new Date();
     user.deletedBy = req.user._id;
     await user.save();
@@ -162,6 +163,9 @@ router.delete('/users/:id/soft', async (req, res) => {
     }
     if (!linkedDonor) {
       linkedDonor = await Donor.findOne({ userId: user._id });
+    }
+    if (!linkedDonor && user.email) {
+      linkedDonor = await Donor.findOne({ email: String(user.email).toLowerCase() });
     }
 
     let affectedDonationsCount = 0;
